@@ -1,0 +1,19 @@
+Metadata-Version: 2.4
+Name: smart-division-backend
+Version: 0.1.0
+Summary: Backend API, geometry, validation, and collaboration engine for Smart Division
+Requires-Python: >=3.11
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: uvicorn[standard]>=0.32.0
+Requires-Dist: sqlmodel>=0.0.22
+Requires-Dist: sqlalchemy<2.1.0,>=2.0.35
+Requires-Dist: alembic>=1.14.0
+Requires-Dist: pydantic-settings>=2.6.0
+Requires-Dist: python-multipart>=0.0.12
+Provides-Extra: geometry
+Requires-Dist: shapely>=2.0.6; extra == "geometry"
+Requires-Dist: pyproj>=3.7.0; extra == "geometry"
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.0; extra == "dev"
+Requires-Dist: httpx>=0.27.0; extra == "dev"
+Requires-Dist: ruff>=0.8.0; extra == "dev"

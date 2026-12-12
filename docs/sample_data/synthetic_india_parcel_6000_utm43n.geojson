@@ -1,0 +1,19 @@
+{
+  "type": "Feature",
+  "properties": {
+    "parcel_code": "SYNTH-6000",
+    "description": "Synthetic demonstration geometry only; not a real parcel or land-availability listing."
+  },
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+      [
+        [378000.0, 2048000.0],
+        [378100.0, 2048000.0],
+        [378100.0, 2048060.0],
+        [378000.0, 2048060.0],
+        [378000.0, 2048000.0]
+      ]
+    ]
+  }
+}

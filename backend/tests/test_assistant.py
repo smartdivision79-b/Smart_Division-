@@ -1,0 +1,312 @@
+"""Project-scoped AI assistant, grounding, ambiguity, confirmation, and RBAC tests."""
+
+import json
+
+from fastapi.testclient import TestClient
+
+from tests.conftest import register_and_login
+
+
+def _setup_project_with_layouts(client: TestClient) -> dict:
+    admin_headers, admin_user = register_and_login(
+        client, email="lead_ai@example.com", display_name="Lead Planner"
+    )
+    viewer_headers, _ = register_and_login(
+        client, email="viewer_ai@example.com", display_name="Read Viewer"
+    )
+    outsider_headers, _ = register_and_login(
+        client, email="outsider_ai@example.com", display_name="Outsider"
+    )
+
+    proj_id = client.post(
+        "/projects",
+        headers=admin_headers,
+        json={"name": "Oakridge Partition"},
+    ).json()["id"]
+
+    # Designate Lead Planner as a required approver for voting test coverage
+    members = client.get(f"/projects/{proj_id}/members", headers=admin_headers).json()
+    admin_member_id = next(m["id"] for m in members if m["user_id"] == admin_user["id"])
+    client.patch(
+        f"/projects/{proj_id}/members/{admin_member_id}",
+        headers=admin_headers,
+        json={"is_required_approver": True},
+    )
+
+    client.post(
+        f"/projects/{proj_id}/members",
+        headers=admin_headers,
+        json={
+            "email": "viewer_ai@example.com",
+            "role": "read_only_viewer",
+            "is_required_approver": False,
+            "invitation_status": "active",
+        },
+    )
+
+    parcel_id = client.post(
+        f"/projects/{proj_id}/parcels",
+        headers=admin_headers,
+        json={"name": "Main Parcel"},
+    ).json()["id"]
+    rect = {"type": "Polygon", "coordinates": [[[0, 0], [100, 0], [100, 60], [0, 60], [0, 0]]]}
+    client.post(
+        f"/parcels/{parcel_id}/imports",
+        headers=admin_headers,
+        files={"file": ("rect.geojson", json.dumps(rect).encode("utf-8"), "application/json")},
+        data={"crs": "LOCAL:METRIC"},
+    )
+
+    owner1 = client.post(
+        f"/projects/{proj_id}/owners",
+        headers=admin_headers,
+        json={
+            "display_name": "Alice",
+            "user_id": admin_user["id"],
+            "contact_reference": "PRIVATE-PHONE-111",
+        },
+    ).json()
+    owner2 = client.post(
+        f"/projects/{proj_id}/owners",
+        headers=admin_headers,
+        json={
+            "display_name": "Owner 2",
+            "contact_reference": "SECRET-CONTACT-222",
+        },
+    ).json()
+
+    layouts = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=admin_headers,
+        json={"parcel_id": parcel_id, "shared_road_area_sqm": 600.0, "num_alternatives": 3},
+    ).json()
+
+    return {
+        "project_id": proj_id,
+        "parcel_id": parcel_id,
+        "admin_headers": admin_headers,
+        "viewer_headers": viewer_headers,
+        "outsider_headers": outsider_headers,
+        "owner1": owner1,
+        "owner2": owner2,
+        "layouts": layouts,
+    }
+
+
+def test_assistant_grounding_privacy_and_ambiguity(client: TestClient) -> None:
+    """Assistant quotes real metrics, masks private PII, and clarifies ambiguous input."""
+    ctx = _setup_project_with_layouts(client)
+    pid = ctx["project_id"]
+    lay_a = ctx["layouts"][0]
+
+    # 1. Explain prompt does not mutate state or create pending action, and masks contacts/emails
+    res_explain = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Explain the current project status.", "source_layout_id": lay_a["id"]},
+    )
+    assert res_explain.status_code == 201
+    turn_exp = res_explain.json()
+    assert turn_exp["assistant_message"]["intent"] == "explain"
+    assert turn_exp["pending_action"] is None
+    assert "6,000.0" in turn_exp["assistant_message"]["content"]
+    assert "PRIVATE-PHONE-111" not in turn_exp["assistant_message"]["content"]
+    assert "lead_ai@example.com" not in turn_exp["assistant_message"]["content"]
+
+    # 2. Why-explain quotes computed plot measurements
+    res_why = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": f"Why is {lay_a['name']} valid and why are the plot areas this size?"},
+    )
+    assert res_why.status_code == 201
+    why_body = res_why.json()
+    assert why_body["assistant_message"]["intent"] == "why_explain"
+    assert why_body["pending_action"] is None
+    assert "600.0 m²" in why_body["assistant_message"]["content"]
+    assert "Plot A (Alice)" in why_body["assistant_message"]["content"]
+    assert "Plot B (Owner 2)" in why_body["assistant_message"]["content"]
+    assert "5,400.0 m²" in why_body["assistant_message"]["content"]
+
+    # 3. Compare layouts quotes scorecard numbers
+    res_cmp = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Compare the available layout options."},
+    )
+    assert res_cmp.status_code == 201
+    assert res_cmp.json()["assistant_message"]["intent"] == "compare"
+    assert res_cmp.json()["pending_action"] is None
+
+    # 4. Ambiguous preference ("Owner 2 wants a corner plot") -> Clarification, no DB write
+    res_ambig_pref = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Owner 2 wants a corner plot"},
+    )
+    assert res_ambig_pref.status_code == 201
+    ambig_pref = res_ambig_pref.json()
+    assert ambig_pref["assistant_message"]["intent"] == "clarification"
+    assert ambig_pref["pending_action"] is None
+
+    prefs_after = client.get(
+        f"/owners/{ctx['owner2']['id']}/preferences", headers=ctx["admin_headers"]
+    ).json()
+    assert prefs_after["current_version"] == 0
+
+    # 5. Ambiguous edit ("Move the road") -> Clarification, NO action
+    res_ambig_edit = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Move the road"},
+    )
+    assert res_ambig_edit.status_code == 201
+    assert res_ambig_edit.json()["assistant_message"]["intent"] == "clarification"
+    assert res_ambig_edit.json()["pending_action"] is None
+
+
+def test_assistant_proposal_confirmation_rejection_and_rbac(client: TestClient) -> None:
+    """Proposed mutations wait for explicit confirmation, respect RBAC, and isolate projects."""
+    ctx = _setup_project_with_layouts(client)
+    pid = ctx["project_id"]
+    initial_count = len(client.get(f"/projects/{pid}/layouts", headers=ctx["admin_headers"]).json())
+
+    # 1. Explicit edit request -> creates pending action with zero geometry mutation yet
+    res_edit = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Move the access road to the north side"},
+    )
+    assert res_edit.status_code == 201
+    edit_turn = res_edit.json()
+    assert edit_turn["assistant_message"]["intent"] == "edit_request"
+    pending_edit = edit_turn["pending_action"]
+    assert pending_edit is not None
+    assert pending_edit["status"] == "pending_confirmation"
+    assert pending_edit["payload_json"]["requested_change"]["move_road_side"] == "north"
+    assert pending_edit["payload_json"]["requires_confirmation"] is True
+
+    # Before confirm: no new layouts created
+    assert (
+        len(client.get(f"/projects/{pid}/layouts", headers=ctx["admin_headers"]).json())
+        == initial_count
+    )
+
+    # Outsider from another project cannot access assistant history, chat, or confirm action
+    assert (
+        client.get(
+            f"/projects/{pid}/assistant/messages", headers=ctx["outsider_headers"]
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/ai-actions/{pending_edit['id']}/confirm",
+            headers=ctx["outsider_headers"],
+            json={"decision": "confirm"},
+        ).status_code
+        == 403
+    )
+
+    # Read-only viewer cannot confirm or reject someone else's action
+    assert (
+        client.post(
+            f"/ai-actions/{pending_edit['id']}/confirm",
+            headers=ctx["viewer_headers"],
+            json={"decision": "confirm"},
+        ).status_code
+        == 403
+    )
+
+    # Read-only viewer requesting their own edit cannot confirm layout generation either (RBAC 403)
+    viewer_turn = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["viewer_headers"],
+        json={"content": "Move the access road to the north side"},
+    ).json()
+    assert (
+        client.post(
+            f"/ai-actions/{viewer_turn['pending_action']['id']}/confirm",
+            headers=ctx["viewer_headers"],
+            json={"decision": "confirm"},
+        ).status_code
+        == 403
+    )
+
+    # Confirming admin's edit action executes real geometry engine with north access road
+    confirm_edit = client.post(
+        f"/ai-actions/{pending_edit['id']}/confirm",
+        headers=ctx["admin_headers"],
+        json={"decision": "confirm", "note": "Proceed with north access option"},
+    )
+    assert confirm_edit.status_code == 200
+    c_body = confirm_edit.json()
+    assert c_body["action"]["status"] == "confirmed_executed"
+    assert "Option N — North Access Road" in c_body["action"]["result_ref"]["layout_names"][0]
+    after_layouts = client.get(f"/projects/{pid}/layouts", headers=ctx["admin_headers"]).json()
+    assert len(after_layouts) > initial_count
+
+    # Re-confirming already executed action returns 409 Conflict
+    assert (
+        client.post(
+            f"/ai-actions/{pending_edit['id']}/confirm",
+            headers=ctx["admin_headers"],
+            json={"decision": "confirm"},
+        ).status_code
+        == 409
+    )
+
+    # 2. Explicit preference capture -> reject preserves v0, confirm saves v1
+    pref_reject_turn = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Owner 2 wants a corner plot as nice to have"},
+    ).json()
+    reject_resp = client.post(
+        f"/ai-actions/{pref_reject_turn['pending_action']['id']}/confirm",
+        headers=ctx["admin_headers"],
+        json={"decision": "reject"},
+    )
+    assert reject_resp.status_code == 200
+    assert reject_resp.json()["action"]["status"] == "rejected"
+    assert (
+        client.get(
+            f"/owners/{ctx['owner2']['id']}/preferences", headers=ctx["admin_headers"]
+        ).json()["current_version"]
+        == 0
+    )
+
+    pref_ok_turn = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Owner 2 wants a corner plot as soft important preference"},
+    ).json()
+    ok_pref_resp = client.post(
+        f"/ai-actions/{pref_ok_turn['pending_action']['id']}/confirm",
+        headers=ctx["admin_headers"],
+        json={"decision": "confirm"},
+    )
+    assert ok_pref_resp.status_code == 200
+    saved_prefs = client.get(
+        f"/owners/{ctx['owner2']['id']}/preferences", headers=ctx["admin_headers"]
+    ).json()
+    assert saved_prefs["current_version"] == 1
+    assert saved_prefs["current_preferences"][0]["preference_type"] == "corner_plot"
+    assert saved_prefs["current_preferences"][0]["source"] == "ai_clarified_confirmed"
+    assert saved_prefs["current_preferences"][0]["is_hard_constraint"] is False
+
+    # 3. Vote proposal -> confirmed records an official active vote
+    vote_turn = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Vote for Option A"},
+    ).json()
+    assert vote_turn["pending_action"]["action_type"] == "cast_layout_vote"
+    vote_confirm = client.post(
+        f"/ai-actions/{vote_turn['pending_action']['id']}/confirm",
+        headers=ctx["admin_headers"],
+        json={"decision": "confirm"},
+    )
+    assert vote_confirm.status_code == 200
+    tally = client.get(f"/projects/{pid}/votes", headers=ctx["admin_headers"]).json()
+    assert tally["active_valid_vote_count"] == 1

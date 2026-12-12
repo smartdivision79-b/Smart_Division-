@@ -1,0 +1,546 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  ApiError,
+  generateLayouts,
+  getLayoutDetail,
+  validateLayout,
+} from "../../api/client";
+import type {
+  AllocationMode,
+  LayoutDetail,
+  LayoutStatus,
+  LayoutSummary,
+  Parcel,
+  PlotGeometryInput,
+  ProjectRole,
+  SharedAreaPolicy,
+  UnitSystem,
+} from "../../types/api";
+import {
+  ALLOCATION_MODE_LABELS,
+  formatAreaFromSqm,
+  formatLengthFromMeters,
+  SHARED_POLICY_LABELS,
+} from "../../utils/units";
+import {
+  insertVertexInDraft,
+  moveVertexInDraft,
+  toDraftPlots,
+} from "../../utils/geometryDraft";
+import { LayoutMap2D } from "../LayoutMap2D";
+import { LayoutEditorPanel } from "./LayoutEditorPanel";
+
+interface LayoutsTabProps {
+  token: string;
+  projectId: string;
+  currentUserRole: ProjectRole;
+  unitSystem: UnitSystem;
+  defaultMode: AllocationMode;
+  defaultPolicy: SharedAreaPolicy;
+  parcels: Parcel[];
+  layouts: LayoutSummary[];
+  onRefresh: () => Promise<void>;
+}
+
+const LAYOUT_STATUS_BADGES: Record<LayoutStatus, { label: string; cls: string }> = {
+  valid: { label: "Valid", cls: "border-emerald-200 bg-emerald-50 text-emerald-800" },
+  review_required: {
+    label: "Review required",
+    cls: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  invalid: { label: "Invalid", cls: "border-rose-200 bg-rose-50 text-rose-800" },
+  locked: { label: "Locked", cls: "border-indigo-200 bg-indigo-50 text-indigo-800" },
+};
+
+export function LayoutsTab({
+  token,
+  projectId,
+  currentUserRole,
+  unitSystem,
+  defaultMode,
+  defaultPolicy,
+  parcels,
+  layouts,
+  onRefresh,
+}: LayoutsTabProps) {
+  const canGenerate =
+    currentUserRole === "project_owner" || currentUserRole === "professional_editor";
+
+  const usableParcels = parcels.filter((p) => p.active_version >= 1);
+  const [selectedParcelId, setSelectedParcelId] = useState(usableParcels[0]?.id ?? "");
+  const [mode, setMode] = useState<AllocationMode>(defaultMode);
+  const [policy, setPolicy] = useState<SharedAreaPolicy>(defaultPolicy);
+  const [roadAreaSqm, setRoadAreaSqm] = useState("600");
+  const [seed, setSeed] = useState("42");
+  const [numAlternatives, setNumAlternatives] = useState("3");
+
+  const [generating, setGenerating] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [infeasibility, setInfeasibility] = useState<Record<string, unknown> | null>(null);
+
+  const [selectedLayoutId, setSelectedLayoutId] = useState<string | null>(
+    layouts[0]?.id ?? null,
+  );
+  const [detail, setDetail] = useState<LayoutDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [highlightedOwnerId, setHighlightedOwnerId] = useState<string | null>(null);
+  const [editMode, setEditMode] = useState(false);
+  const [draftPlots, setDraftPlots] = useState<PlotGeometryInput[]>([]);
+  const [selectedPlotIndex, setSelectedPlotIndex] = useState<number | null>(0);
+  const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(null);
+  const [snapGridM, setSnapGridM] = useState(0.5);
+
+  useEffect(() => {
+    if (!selectedParcelId && usableParcels.length > 0) {
+      setSelectedParcelId(usableParcels[0].id);
+    }
+  }, [usableParcels, selectedParcelId]);
+
+  useEffect(() => {
+    if (!selectedLayoutId && layouts.length > 0) {
+      setSelectedLayoutId(layouts[0].id);
+    }
+  }, [layouts, selectedLayoutId]);
+
+  const loadLayout = useCallback(async () => {
+    if (!selectedLayoutId) {
+      setDetail(null);
+      setDraftPlots([]);
+      setEditMode(false);
+      return;
+    }
+    setLoadingDetail(true);
+    try {
+      const data = await getLayoutDetail(token, selectedLayoutId);
+      setDetail(data);
+      setDraftPlots(toDraftPlots(data));
+      setEditMode(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load layout details.");
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, [token, selectedLayoutId]);
+
+  useEffect(() => {
+    void loadLayout();
+  }, [loadLayout]);
+
+  async function handleGenerate(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setInfeasibility(null);
+
+    const parsedRoad = roadAreaSqm.trim() === "" ? undefined : Number(roadAreaSqm);
+    if (parsedRoad !== undefined && (!Number.isFinite(parsedRoad) || parsedRoad < 0)) {
+      setError("Shared road area must be 0 or greater.");
+      return;
+    }
+
+    setGenerating(true);
+    try {
+      const created = await generateLayouts(token, projectId, {
+        parcel_id: selectedParcelId || undefined,
+        mode,
+        shared_area_policy: policy,
+        shared_road_area_sqm: parsedRoad,
+        seed: Number(seed) || 42,
+        num_alternatives: Number(numAlternatives) || 3,
+      });
+      await onRefresh();
+      if (created.length > 0) {
+        setSelectedLayoutId(created[0].id);
+        setDetail(created[0]);
+        setDraftPlots(toDraftPlots(created[0]));
+        setEditMode(false);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.details) {
+        setInfeasibility(err.details);
+      }
+      setError(err instanceof Error ? err.message : "Could not generate candidate layouts.");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleRevalidate() {
+    if (!detail) return;
+    setValidating(true);
+    setError(null);
+    try {
+      await validateLayout(token, detail.id);
+      await loadLayout();
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Validation failed.");
+    } finally {
+      setValidating(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"
+        >
+          <p className="font-medium">{error}</p>
+          {infeasibility && Array.isArray(infeasibility.suggestions) && (
+            <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-rose-800">
+              {(infeasibility.suggestions as string[]).map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {canGenerate && (
+        <form
+          onSubmit={(e) => void handleGenerate(e)}
+          className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+        >
+          <h3 className="text-sm font-semibold text-slate-900">
+            Generate Candidate Subdivision Layouts
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-600">
+            Partitions actual parcel geometry into distinct feasible alternatives and validates every
+            plot against hard rules.
+          </p>
+
+          {usableParcels.length === 0 ? (
+            <p className="mt-3 text-xs text-amber-800">
+              Import a GeoJSON parcel boundary (or enter rectangular dimensions) under Parcels & Map
+              before generating layouts.
+            </p>
+          ) : (
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div>
+                <label htmlFor="gen-parcel" className="block text-xs font-medium text-slate-700">
+                  Target parcel
+                </label>
+                <select
+                  id="gen-parcel"
+                  value={selectedParcelId}
+                  onChange={(e) => setSelectedParcelId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  {usableParcels.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({formatAreaFromSqm(p.area_sqm, unitSystem)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="gen-mode" className="block text-xs font-medium text-slate-700">
+                  Allocation mode
+                </label>
+                <select
+                  id="gen-mode"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value as AllocationMode)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  {Object.entries(ALLOCATION_MODE_LABELS).map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="gen-policy" className="block text-xs font-medium text-slate-700">
+                  Shared-area policy
+                </label>
+                <select
+                  id="gen-policy"
+                  value={policy}
+                  onChange={(e) => setPolicy(e.target.value as SharedAreaPolicy)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  {Object.entries(SHARED_POLICY_LABELS).map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="gen-road" className="block text-xs font-medium text-slate-700">
+                  Shared road reserve (m²)
+                </label>
+                <input
+                  id="gen-road"
+                  type="number"
+                  step="any"
+                  min={0}
+                  value={roadAreaSqm}
+                  onChange={(e) => setRoadAreaSqm(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="gen-alts" className="block text-xs font-medium text-slate-700">
+                  Alternatives & Seed
+                </label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    id="gen-alts"
+                    type="number"
+                    min={2}
+                    max={4}
+                    aria-label="Number of alternatives"
+                    value={numAlternatives}
+                    onChange={(e) => setNumAlternatives(e.target.value)}
+                    className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label="Deterministic random seed"
+                    value={seed}
+                    onChange={(e) => setSeed(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={generating}
+                  className="w-full rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {generating ? "Generating polygons..." : "Generate Candidate Layouts"}
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+
+      {layouts.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-600">
+          No subdivision layouts generated yet. Generate candidate alternatives above.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Candidate Alternative Switcher */}
+          <div className="grid gap-2 sm:grid-cols-3">
+            {layouts.map((lay) => {
+              const badge = LAYOUT_STATUS_BADGES[lay.status];
+              const isActive = lay.id === selectedLayoutId;
+              return (
+                <button
+                  key={lay.id}
+                  type="button"
+                  onClick={() => setSelectedLayoutId(lay.id)}
+                  className={`rounded-xl border p-3 text-left transition ${
+                    isActive
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : "border-slate-200 bg-white text-slate-900 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold">{lay.name}</span>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-1 text-[11px] ${
+                      isActive ? "text-slate-300" : "text-slate-500"
+                    }`}
+                  >
+                    {lay.plot_count} plots ({formatAreaFromSqm(lay.total_plots_area_sqm, unitSystem)}) •
+                    Roads {formatAreaFromSqm(lay.total_roads_area_sqm, unitSystem)}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {loadingDetail ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
+              Loading layout geometry and validation report...
+            </div>
+          ) : (
+            detail && (
+              <div className="space-y-4">
+                <LayoutMap2D
+                  layout={detail}
+                  unitSystem={unitSystem}
+                  highlightedOwnerId={highlightedOwnerId}
+                  onHighlightOwner={setHighlightedOwnerId}
+                  editMode={editMode}
+                  draftPlots={draftPlots}
+                  selectedPlotIndex={selectedPlotIndex}
+                  selectedVertexIndex={selectedVertexIndex}
+                  snapGridM={snapGridM}
+                  onSelectPlot={(idx) => {
+                    setSelectedPlotIndex(idx);
+                    setSelectedVertexIndex(0);
+                  }}
+                  onSelectVertex={(pIdx, vIdx) => {
+                    setSelectedPlotIndex(pIdx);
+                    setSelectedVertexIndex(vIdx);
+                  }}
+                  onMoveVertex={(pIdx, vIdx, x, y) => {
+                    setDraftPlots((prev) => moveVertexInDraft(prev, pIdx, vIdx, x, y));
+                  }}
+                  onInsertVertex={(pIdx, afterIdx) => {
+                    setDraftPlots((prev) => insertVertexInDraft(prev, pIdx, afterIdx));
+                  }}
+                />
+
+                <LayoutEditorPanel
+                  token={token}
+                  projectId={projectId}
+                  layout={detail}
+                  unitSystem={unitSystem}
+                  canEdit={canGenerate}
+                  editMode={editMode}
+                  draftPlots={draftPlots}
+                  selectedPlotIndex={selectedPlotIndex}
+                  selectedVertexIndex={selectedVertexIndex}
+                  snapGridM={snapGridM}
+                  onToggleEditMode={(active) => {
+                    setEditMode(active);
+                    if (active) {
+                      setDraftPlots(toDraftPlots(detail));
+                      setSelectedPlotIndex(0);
+                      setSelectedVertexIndex(0);
+                    }
+                  }}
+                  onDraftChange={setDraftPlots}
+                  onSelectPlot={setSelectedPlotIndex}
+                  onSelectVertex={(pIdx, vIdx) => {
+                    setSelectedPlotIndex(pIdx);
+                    setSelectedVertexIndex(vIdx);
+                  }}
+                  onChangeSnapGrid={setSnapGridM}
+                  onCommittedOrRestored={async (updated) => {
+                    setDetail(updated);
+                    setDraftPlots(toDraftPlots(updated));
+                    setEditMode(false);
+                    await onRefresh();
+                  }}
+                />
+
+                {/* Plot allocation table */}
+                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Plot</th>
+                        <th className="px-3 py-2 font-medium">Owner</th>
+                        <th className="px-3 py-2 font-medium">Target Area</th>
+                        <th className="px-3 py-2 font-medium">Actual Area</th>
+                        <th className="px-3 py-2 font-medium">Frontage</th>
+                        <th className="px-3 py-2 font-medium">Access</th>
+                        <th className="px-3 py-2 font-medium">Compactness</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {detail.plots.map((p) => (
+                        <tr
+                          key={p.id}
+                          className={
+                            highlightedOwnerId === p.owner_id ? "bg-sky-50/70" : undefined
+                          }
+                        >
+                          <td className="px-3 py-2 font-semibold text-slate-900">
+                            {p.plot_label}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">
+                            {p.owner_name ?? "Unassigned"}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">
+                            {formatAreaFromSqm(p.target_area, unitSystem)}
+                          </td>
+                          <td className="px-3 py-2 font-medium text-slate-900">
+                            {formatAreaFromSqm(p.actual_area, unitSystem)}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">
+                            {formatLengthFromMeters(p.frontage_m, unitSystem)}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                p.has_road_access
+                                  ? "bg-emerald-50 text-emerald-800"
+                                  : "bg-rose-50 text-rose-800"
+                              }`}
+                            >
+                              {p.has_road_access ? "Accessible" : "Landlocked"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">
+                            {p.compactness.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mandatory Validation Report */}
+                <div className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        Mandatory Geometry & Rule Validation
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Algorithm: {detail.algorithm_version} • Seed: {detail.seed} • Version: v
+                        {detail.version}
+                      </p>
+                    </div>
+                    {canGenerate && (
+                      <button
+                        type="button"
+                        disabled={validating}
+                        onClick={() => void handleRevalidate()}
+                        className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        {validating ? "Validating..." : "Re-run Validation"}
+                      </button>
+                    )}
+                  </div>
+
+                  <ul className="mt-3 space-y-1.5 text-xs">
+                    {detail.validations.map((chk) => (
+                      <li
+                        key={chk.id}
+                        className={`rounded px-2.5 py-1.5 ${
+                          chk.status === "pass"
+                            ? "bg-emerald-50 text-emerald-900"
+                            : chk.status === "review_required"
+                              ? "bg-amber-50 text-amber-900"
+                              : "bg-rose-50 text-rose-900"
+                        }`}
+                      >
+                        <strong>{chk.check_type}</strong> ({chk.status} / {chk.severity}):{" "}
+                        {String(chk.details_json.message ?? "")}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

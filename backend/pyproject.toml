@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-division-backend"
+version = "0.1.0"
+description = "Backend API, geometry, validation, and collaboration engine for Smart Division"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "sqlmodel>=0.0.22",
+    "sqlalchemy>=2.0.35,<2.1.0",
+    "alembic>=1.14.0",
+    "pydantic-settings>=2.6.0",
+    "python-multipart>=0.0.12",
+    "ezdxf>=1.3.0",
+    "fpdf2>=2.8.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+geometry = [
+    "shapely>=2.0.6",
+    "pyproj>=3.7.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.0",
+    "ruff>=0.8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"alembic/versions/*.py" = ["E501", "I001"]
