@@ -2,8 +2,10 @@
 
 import json
 
+import httpx
 from fastapi.testclient import TestClient
 
+from app.core.config import settings
 from tests.conftest import register_and_login
 
 
@@ -310,3 +312,146 @@ def test_assistant_proposal_confirmation_rejection_and_rbac(client: TestClient) 
     assert vote_confirm.status_code == 200
     tally = client.get(f"/projects/{pid}/votes", headers=ctx["admin_headers"]).json()
     assert tally["active_valid_vote_count"] == 1
+
+
+def test_assistant_openai_integration_grounds_context_redacts_pii_and_keeps_gates(
+    client: TestClient, monkeypatch
+) -> None:
+    ctx = _setup_project_with_layouts(client)
+    pid = ctx["project_id"]
+
+    monkeypatch.setattr(settings, "ai_provider", "openai")
+    monkeypatch.setattr(settings, "ai_model", "gpt-4o-mini")
+    monkeypatch.setattr(settings, "ai_base_url", "https://api.openai.com/v1")
+    monkeypatch.setattr(settings, "ai_api_key", "sk-test-fake-key-for-unit-test")
+
+    captured_requests: list[dict] = []
+    orig_post = httpx.Client.post
+
+    def fake_post(self, url, *args, **kwargs):
+        if "api.openai.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        captured_requests.append(
+            {
+                "url": str(url),
+                "headers": dict(kwargs.get("headers") or {}),
+                "json": kwargs.get("json"),
+            }
+        )
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", str(url)),
+            json={
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": (
+                                "Oakridge Partition covers 6,000.0 m² across Alice and Owner 2 "
+                                "with verified fairness metrics."
+                            ),
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 25, "total_tokens": 145},
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+
+    explain_resp = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Summarize the project and explain fairness"},
+    )
+    assert explain_resp.status_code == 201
+    explain_data = explain_resp.json()
+    assert len(captured_requests) == 1
+    assert captured_requests[0]["url"] == "https://api.openai.com/v1/chat/completions"
+    assert (
+        captured_requests[0]["headers"]["Authorization"] == "Bearer sk-test-fake-key-for-unit-test"
+    )
+    outbound_blob = json.dumps(captured_requests[0]["json"])
+    assert "Oakridge Partition" in outbound_blob
+    assert "Alice" in outbound_blob
+    assert "6000.0" in outbound_blob
+    assert "PRIVATE-PHONE-111" not in outbound_blob
+    assert "SECRET-CONTACT-222" not in outbound_blob
+    assert "lead_ai@example.com" not in outbound_blob
+    assert "viewer_ai@example.com" not in outbound_blob
+
+    msg = explain_data["assistant_message"]
+    assert "6,000.0 m²" in msg["content"]
+    assert msg["tool_trace"]["ai_provider"] == "openai"
+    assert msg["tool_trace"]["ai_model"] == "gpt-4o-mini"
+    assert msg["tool_trace"]["token_usage"]["total_tokens"] == 145
+
+    # Ambiguity clarification gate must short-circuit without calling OpenAI or mutating DB
+    ambig_resp = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Move the road"},
+    )
+    assert ambig_resp.status_code == 201
+    ambig_data = ambig_resp.json()
+    assert ambig_data["pending_action"] is None
+    assert ambig_data["assistant_message"]["intent"] == "clarification"
+    assert (
+        ambig_data["assistant_message"]["tool_trace"]["ai_provider"]
+        == "deterministic_clarification_gate"
+    )
+    assert len(captured_requests) == 1
+
+    # Preference capture still creates a pending_confirmation action instead of mutating state
+    pref_resp = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Owner 2 wants a corner plot as soft important preference"},
+    )
+    assert pref_resp.status_code == 201
+    pref_data = pref_resp.json()
+    assert pref_data["pending_action"]["action_type"] == "save_owner_preference"
+    assert pref_data["pending_action"]["status"] == "pending_confirmation"
+    assert (
+        client.get(
+            f"/owners/{ctx['owner2']['id']}/preferences", headers=ctx["admin_headers"]
+        ).json()["current_version"]
+        == 0
+    )
+
+
+def test_assistant_openai_http_error_falls_back_gracefully(client: TestClient, monkeypatch) -> None:
+    ctx = _setup_project_with_layouts(client)
+    pid = ctx["project_id"]
+
+    monkeypatch.setattr(settings, "ai_provider", "openai")
+    monkeypatch.setattr(settings, "ai_model", "gpt-4o-mini")
+    monkeypatch.setattr(settings, "ai_base_url", "https://api.openai.com/v1")
+    monkeypatch.setattr(settings, "ai_api_key", "sk-test-fake-key-for-unit-test")
+
+    orig_post = httpx.Client.post
+
+    def fake_error_post(self, url, *args, **kwargs):
+        if "api.openai.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        return httpx.Response(
+            429,
+            request=httpx.Request("POST", str(url)),
+            json={"error": {"message": "Rate limit exceeded"}},
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_error_post)
+
+    resp = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Summarize this project"},
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assistant_msg = data["assistant_message"]
+    assert "6,000.0" in assistant_msg["content"]
+    assert assistant_msg["tool_trace"]["ai_provider"] == "openai_fallback_deterministic"
+    assert assistant_msg["tool_trace"]["llm_fallback_reason"] == "HTTP 429"
+    assert "sk-test-fake-key-for-unit-test" not in json.dumps(data)

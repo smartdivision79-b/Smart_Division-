@@ -13,9 +13,11 @@ Blueprint contract (Sections 3.7, 10, 12, 13, 18, 20):
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
+import httpx
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
@@ -35,7 +37,7 @@ from app.models.enums import (
 )
 from app.models.layout import Layout, LayoutValidation, Plot, Road, SharedArea
 from app.models.owner import Owner, OwnerPreference
-from app.models.parcel import Parcel, ParcelGeometryVersion
+from app.models.parcel import Parcel, ParcelGeometryVersion, ParcelRegistration
 from app.models.project import LayoutConstraint, Project
 from app.models.user import User, utc_now
 from app.routers.collaboration import (
@@ -67,6 +69,11 @@ def _load_sanitized_project_context(
         (p for p in parcels if p.active_version >= 1), parcels[0] if parcels else None
     )
     parcel_ver = None
+    parcel_registration = None
+    if active_parcel is not None:
+        parcel_registration = session.exec(
+            select(ParcelRegistration).where(ParcelRegistration.parcel_id == active_parcel.id)
+        ).first()
     if active_parcel and active_parcel.active_version >= 1:
         parcel_ver = session.exec(
             select(ParcelGeometryVersion).where(
@@ -169,6 +176,7 @@ def _load_sanitized_project_context(
         "project": project,
         "active_parcel": active_parcel,
         "parcel_version": parcel_ver,
+        "parcel_registration": parcel_registration,
         "owners": owners,
         "sanitized_owners": sanitized_owners,
         "self_owner": self_owner,
@@ -816,6 +824,247 @@ def _build_vote_proposal(
     return AiIntent.APPROVAL, msg, trace, payload
 
 
+def _is_openai_configured() -> bool:
+    """Return True when OpenAI Chat Completions integration is enabled and keyed."""
+    return settings.ai_provider.strip().lower() == "openai" and bool(settings.ai_api_key.strip())
+
+
+def _build_sanitized_llm_context(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Serialize project, GIS/parcel, fairness, layout, and voting metrics without PII."""
+    project: Project = ctx["project"]
+    active_parcel: Parcel | None = ctx.get("active_parcel")
+    parcel_ver: ParcelGeometryVersion | None = ctx.get("parcel_version")
+    parcel_reg: ParcelRegistration | None = ctx.get("parcel_registration")
+    owners: list[Owner] = ctx["owners"]
+    owners_by_id = {o.id: o.display_name for o in owners}
+    tally = ctx["vote_tally"]
+
+    parcel_info: dict[str, Any] | None = None
+    if active_parcel is not None or parcel_ver is not None:
+        parcel_info = {
+            "name": active_parcel.name if active_parcel else None,
+            "source_status": active_parcel.source_status.value if active_parcel else None,
+            "is_verified_geometry": active_parcel.is_verified_geometry if active_parcel else False,
+            "area_sqm": parcel_ver.area_sqm
+            if parcel_ver is not None
+            else (active_parcel.area_sqm if active_parcel else None),
+            "perimeter_m": parcel_ver.perimeter_m
+            if parcel_ver is not None
+            else (active_parcel.perimeter_m if active_parcel else None),
+            "crs": (
+                parcel_ver.crs
+                if parcel_ver is not None
+                else (active_parcel.crs if active_parcel else None)
+            ),
+            "projected_crs": parcel_ver.projected_crs if parcel_ver is not None else None,
+            "validation_status": parcel_ver.validation_status.value if parcel_ver else None,
+        }
+
+    registration_info: dict[str, Any] | None = None
+    if parcel_reg is not None:
+        registration_info = {
+            "registration_status": parcel_reg.registration_status,
+            "identification_method": parcel_reg.identification_method,
+            "country": parcel_reg.country,
+            "state": parcel_reg.state,
+            "district": parcel_reg.district,
+            "mandal_taluk": parcel_reg.mandal_taluk,
+            "village": parcel_reg.village,
+            "survey_number": parcel_reg.survey_number,
+            "subdivision_number": parcel_reg.subdivision_number,
+            "preferred_area_unit": parcel_reg.preferred_area_unit,
+            "land_category": parcel_reg.land_category,
+            "road_access": parcel_reg.road_access,
+            "water_availability": parcel_reg.water_availability,
+            "irrigation_source": parcel_reg.irrigation_source,
+            "soil_type": parcel_reg.soil_type,
+            "current_land_use": parcel_reg.current_land_use,
+            "location_confidence": parcel_reg.location_confidence,
+        }
+
+    layout_summaries: list[dict[str, Any]] = []
+    for lay in ctx["layouts"][:5]:
+        sc = ctx["scorecards"].get(lay.id, {})
+        plots = ctx["plots_by_layout"].get(lay.id, [])
+        roads = ctx["roads_by_layout"].get(lay.id, [])
+        shared = ctx["shared_by_layout"].get(lay.id, [])
+        vals = ctx["validations_by_layout"].get(lay.id, [])
+        layout_summaries.append(
+            {
+                "id": lay.id,
+                "name": lay.name,
+                "version": lay.version,
+                "status": lay.status.value,
+                "mode": lay.mode.value,
+                "shared_area_policy": lay.shared_area_policy.value,
+                "seed": lay.seed,
+                "summary": sc.get("project_summary", {}),
+                "owner_fairness": sc.get("owners", []),
+                "trade_off_explanations": sc.get("trade_off_explanations", []),
+                "plots": [
+                    {
+                        "plot_label": p.plot_label,
+                        "owner_name": owners_by_id.get(p.owner_id or "", "Unassigned"),
+                        "target_area_sqm": p.target_area,
+                        "actual_area_sqm": p.actual_area,
+                        "frontage_m": p.frontage_m,
+                        "min_width_m": p.min_width_m,
+                        "compactness": p.compactness,
+                        "has_road_access": p.has_road_access,
+                    }
+                    for p in plots[:24]
+                ],
+                "roads_count": len(roads),
+                "total_roads_area_sqm": round(sum(r.area for r in roads), 2),
+                "shared_areas_count": len(shared),
+                "total_shared_area_sqm": round(sum(s.area for s in shared), 2),
+                "validations": [
+                    {
+                        "check_type": v.check_type,
+                        "status": v.status.value,
+                        "severity": v.severity.value,
+                        "details": v.details_json,
+                    }
+                    for v in vals
+                ],
+            }
+        )
+
+    return {
+        "project": {
+            "id": project.id,
+            "name": project.name,
+            "location": project.location,
+            "status": project.status.value,
+            "allocation_mode": project.allocation_mode.value,
+            "shared_area_policy": project.shared_area_policy.value,
+            "default_units": project.default_units.value,
+            "currency": project.currency,
+            "estimated_area_sqm": project.estimated_area_sqm,
+        },
+        "parcel": parcel_info,
+        "land_registration": registration_info,
+        "owners": ctx["sanitized_owners"],
+        "constraints": [
+            {
+                "type": c.type,
+                "severity": c.severity.value,
+                "params": c.params_json,
+            }
+            for c in ctx["constraints"]
+        ],
+        "selected_layout_id": ctx["selected_layout"].id if ctx["selected_layout"] else None,
+        "layouts": layout_summaries,
+        "voting": {
+            "consensus_status": tally.consensus_status,
+            "active_valid_vote_count": tally.active_valid_vote_count,
+            "required_approver_count": tally.required_approver_count,
+            "total_approver_count": len(tally.approvers),
+            "unanimous_layout_id": tally.unanimous_layout_id,
+        },
+    }
+
+
+def _load_recent_chat_history(
+    session: Session, *, conversation_id: str, exclude_message_id: str, limit: int = 6
+) -> list[dict[str, str]]:
+    """Fetch chronological prior conversation messages without private trace payloads."""
+    recent_desc = list(
+        session.exec(
+            select(AiMessage)
+            .where(
+                AiMessage.conversation_id == conversation_id,
+                AiMessage.id != exclude_message_id,
+            )
+            .order_by(AiMessage.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
+    history: list[dict[str, str]] = []
+    for msg in reversed(recent_desc):
+        if msg.role in {"user", "assistant"} and msg.content.strip():
+            history.append({"role": msg.role, "content": msg.content})
+    return history
+
+
+def _call_openai_chat(
+    *,
+    content: str,
+    reply_intent: AiIntent,
+    deterministic_reply: str,
+    has_pending_action: bool,
+    ctx: dict[str, Any],
+    history_messages: list[dict[str, str]],
+) -> tuple[str, dict[str, Any]]:
+    """Invoke OpenAI Chat Completions grounded strictly on sanitized project telemetry."""
+    sanitized_context = _build_sanitized_llm_context(ctx)
+    system_prompt = (
+        "You are the Smart Division AI Planning Assistant helping landowners and engineers "
+        "understand land subdivision options, fairness scorecards, parcel geometry, GIS location "
+        "metadata, and engineering constraints.\n"
+        "Strict rules:\n"
+        "1. Rely ONLY on the verified measurements, fairness numbers, constraints, and proposal "
+        "status inside PROJECT_CONTEXT_JSON and DETERMINISTIC_BASELINE_REPLY. Never invent areas, "
+        "frontage, coordinates, plot labels, or legal verification statuses.\n"
+        "2. Geometry & fairness engines calculate all numbers; never alter or contradict numeric "
+        "values from DETERMINISTIC_BASELINE_REPLY.\n"
+        "3. Smart Division provides planning support only, not statutory government survey\n"
+        "verification or legal title transfer. Keep draft/user-entered status clear.\n"
+        "4. Never claim you already saved preferences, changed geometry, generated layouts, "
+        "or cast\n"
+        "votes directly. If HAS_PENDING_ACTION is true, clearly tell the user to click Confirm & "
+        "Execute below to apply the pending action.\n"
+        "5. Respond clearly in concise beginner-friendly markdown (matching the user's language, "
+        "including English or Telugu, if requested)."
+    )
+    grounding_message = (
+        f"INTENT: {reply_intent.value}\n"
+        f"HAS_PENDING_ACTION: {str(has_pending_action).lower()}\n"
+        f"DETERMINISTIC_BASELINE_REPLY:\n{deterministic_reply}\n\n"
+        f"PROJECT_CONTEXT_JSON:\n{json.dumps(sanitized_context, ensure_ascii=False)}"
+    )
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": grounding_message},
+        *history_messages,
+        {"role": "user", "content": content},
+    ]
+
+    endpoint = f"{settings.ai_base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {settings.ai_api_key.strip()}",
+        "Content-Type": "application/json",
+    }
+    request_body = {
+        "model": settings.ai_model,
+        "temperature": 0.2,
+        "max_tokens": 700,
+        "messages": messages,
+    }
+    with httpx.Client(timeout=18.0) as client:
+        response = client.post(endpoint, headers=headers, json=request_body)
+        response.raise_for_status()
+        data = response.json()
+
+    choices = data.get("choices") or []
+    if not choices:
+        raise ValueError("OpenAI response returned no choices")
+    message_obj = choices[0].get("message") or {}
+    reply_text = str(message_obj.get("content") or "").strip()
+    if not reply_text:
+        raise ValueError("OpenAI response returned empty message content")
+
+    usage = data.get("usage")
+    meta: dict[str, Any] = {"model": str(data.get("model") or settings.ai_model)}
+    if isinstance(usage, dict):
+        meta["usage"] = {
+            k: int(usage[k])
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if isinstance(usage.get(k), int | float)
+        }
+    return reply_text, meta
+
+
 def handle_assistant_message(
     session: Session,
     *,
@@ -883,6 +1132,39 @@ def handle_assistant_message(
         session.add(pending_action)
         session.flush()
         trace["proposed_action_id"] = pending_action.id
+
+    if _is_openai_configured():
+        if reply_intent == AiIntent.CLARIFICATION:
+            trace["ai_provider"] = "deterministic_clarification_gate"
+        else:
+            history_messages = _load_recent_chat_history(
+                session,
+                conversation_id=conversation.id,
+                exclude_message_id=user_msg.id,
+            )
+            try:
+                llm_reply, llm_meta = _call_openai_chat(
+                    content=content,
+                    reply_intent=reply_intent,
+                    deterministic_reply=reply_text,
+                    has_pending_action=pending_action is not None,
+                    ctx=ctx,
+                    history_messages=history_messages,
+                )
+                reply_text = llm_reply
+                trace["ai_provider"] = "openai"
+                trace["ai_model"] = llm_meta["model"]
+                if "usage" in llm_meta:
+                    trace["token_usage"] = llm_meta["usage"]
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                fallback_reason = (
+                    f"HTTP {exc.response.status_code}"
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else type(exc).__name__
+                )
+                trace["ai_provider"] = "openai_fallback_deterministic"
+                trace["ai_model"] = settings.ai_model
+                trace["llm_fallback_reason"] = fallback_reason
 
     assistant_msg = AiMessage(
         conversation_id=conversation.id,

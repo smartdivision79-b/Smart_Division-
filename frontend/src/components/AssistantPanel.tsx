@@ -230,6 +230,10 @@ export function AssistantPanel({
             const sources = Array.isArray(m.tool_trace?.grounding_sources)
               ? (m.tool_trace.grounding_sources as string[])
               : [];
+            const provider =
+              typeof m.tool_trace?.ai_provider === "string" ? m.tool_trace.ai_provider : null;
+            const aiModel =
+              typeof m.tool_trace?.ai_model === "string" ? m.tool_trace.ai_model : null;
             return (
               <div
                 key={m.id}
@@ -250,9 +254,15 @@ export function AssistantPanel({
                   </span>
                 </div>
                 <p className="whitespace-pre-line leading-relaxed">{m.content}</p>
-                {!isUser && sources.length > 0 && (
+                {!isUser && (sources.length > 0 || provider) && (
                   <p className="mt-1.5 text-[10px] text-slate-500">
-                    Sources: {sources.join(", ")}
+                    {provider && (
+                      <span className="mr-2 font-medium text-slate-600">
+                        Engine: {provider}
+                        {aiModel ? ` (${aiModel})` : ""}
+                      </span>
+                    )}
+                    {sources.length > 0 && <span>Sources: {sources.join(", ")}</span>}
                   </p>
                 )}
               </div>

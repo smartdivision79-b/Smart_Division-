@@ -66,7 +66,11 @@ describe("AssistantPanel", () => {
                 role: "assistant",
                 intent: "edit_request",
                 content: "Prepared north road proposal awaiting confirmation.",
-                tool_trace: { grounding_sources: ["parcel_version:pgv-1"] },
+                tool_trace: {
+                  ai_provider: "openai",
+                  ai_model: "gpt-4o-mini",
+                  grounding_sources: ["parcel_version:pgv-1"],
+                },
                 created_at: "2026-12-11T00:00:00Z",
               },
               pending_action: {
@@ -134,6 +138,7 @@ describe("AssistantPanel", () => {
     expect(
       await screen.findByText("Prepared north road proposal awaiting confirmation."),
     ).toBeInTheDocument();
+    expect(screen.getByText(/Engine:\s*openai \(gpt-4o-mini\)/i)).toBeInTheDocument();
     expect(screen.getByText("Awaiting Confirmation")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm & Execute" }));

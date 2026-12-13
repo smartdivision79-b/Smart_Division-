@@ -14,10 +14,12 @@ from app.main import create_app
 
 @pytest.fixture(autouse=True)
 def isolated_storage_dir(tmp_path, monkeypatch) -> None:
-    """Route private survey/export storage into a temporary directory per test."""
+    """Isolate file storage per test and disable live AI calls by default."""
     storage_path = tmp_path / "storage"
     storage_path.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(settings, "storage_dir", str(storage_path))
+    monkeypatch.setattr(settings, "ai_provider", "none")
+    monkeypatch.setattr(settings, "ai_api_key", "")
 
 
 @pytest.fixture
