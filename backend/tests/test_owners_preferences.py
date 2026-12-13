@@ -5,6 +5,59 @@ from fastapi.testclient import TestClient
 from tests.conftest import register_and_login
 
 
+def test_bulk_add_owners_is_atomic_and_returns_created_owners(client: TestClient) -> None:
+    admin_headers, _ = register_and_login(
+        client, email="bulk-admin@example.com", display_name="Bulk Admin"
+    )
+    project_id = client.post(
+        "/projects",
+        headers=admin_headers,
+        json={"name": "Bulk Owners", "location": "Kochi"},
+    ).json()["id"]
+
+    response = client.post(
+        f"/projects/{project_id}/owners/bulk",
+        headers=admin_headers,
+        json={
+            "owners": [
+                {"display_name": "Owner One", "ownership_share": 60},
+                {"display_name": "Owner Two", "ownership_share": 40},
+            ]
+        },
+    )
+
+    assert response.status_code == 201
+    created = response.json()
+    assert [owner["display_name"] for owner in created] == ["Owner One", "Owner Two"]
+    assert [owner["ownership_share"] for owner in created] == [60, 40]
+    assert len(client.get(f"/projects/{project_id}/owners", headers=admin_headers).json()) == 2
+
+
+def test_bulk_add_owners_rejects_invalid_batch_without_partial_rows(client: TestClient) -> None:
+    admin_headers, _ = register_and_login(
+        client, email="bulk-invalid@example.com", display_name="Bulk Admin"
+    )
+    project_id = client.post(
+        "/projects",
+        headers=admin_headers,
+        json={"name": "Invalid Bulk Owners", "location": "Kochi"},
+    ).json()["id"]
+
+    response = client.post(
+        f"/projects/{project_id}/owners/bulk",
+        headers=admin_headers,
+        json={
+            "owners": [
+                {"display_name": "Valid Owner", "ownership_share": 50},
+                {"display_name": "Invalid Owner", "ownership_share": 0},
+            ]
+        },
+    )
+
+    assert response.status_code == 422
+    assert client.get(f"/projects/{project_id}/owners", headers=admin_headers).json() == []
+
+
 def test_dynamic_owners_preference_versioning_and_permissions(client: TestClient) -> None:
     """Verify >4 owners, separate shares/areas, versioned prefs, and edit permissions."""
     admin_headers, _ = register_and_login(

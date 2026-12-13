@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import {
   addOwner,
+  addOwners,
   getOwnerPreferences,
   putOwnerPreferences,
   updateOwner,
@@ -28,6 +29,24 @@ interface OwnersTabProps {
   onRefresh: () => Promise<void>;
 }
 
+interface OwnerDraft {
+  displayName: string;
+  linkedUserId: string;
+  contactReference: string;
+  ownershipShare: string;
+  preferredArea: string;
+}
+
+function createOwnerDraft(): OwnerDraft {
+  return {
+    displayName: "",
+    linkedUserId: "",
+    contactReference: "",
+    ownershipShare: "",
+    preferredArea: "",
+  };
+}
+
 export function OwnersTab({
   token,
   projectId,
@@ -48,6 +67,12 @@ export function OwnersTab({
   const [ownershipShare, setOwnershipShare] = useState("");
   const [preferredArea, setPreferredArea] = useState("");
   const [adding, setAdding] = useState(false);
+  const [bulkFormOpen, setBulkFormOpen] = useState(false);
+  const [bulkOwners, setBulkOwners] = useState<OwnerDraft[]>([
+    createOwnerDraft(),
+    createOwnerDraft(),
+  ]);
+  const [addingBulk, setAddingBulk] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Preference editing state per selected owner
@@ -99,6 +124,66 @@ export function OwnersTab({
       setError(err instanceof Error ? err.message : "Failed to add owner.");
     } finally {
       setAdding(false);
+    }
+  }
+
+  function updateBulkOwner(index: number, field: keyof OwnerDraft, value: string) {
+    setBulkOwners((current) =>
+      current.map((owner, ownerIndex) =>
+        ownerIndex === index ? { ...owner, [field]: value } : owner,
+      ),
+    );
+  }
+
+  async function handleAddOwnersBulk(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+
+    const parsedOwners: Array<{
+      display_name: string;
+      user_id: string | null;
+      contact_reference: string | null;
+      ownership_share: number | null;
+      preferred_plot_area_sqm: number | null;
+    }> = [];
+
+    for (const [index, owner] of bulkOwners.entries()) {
+      const ownerNumber = index + 1;
+      if (!owner.displayName.trim()) {
+        setError(`Enter a name for Owner ${ownerNumber}.`);
+        return;
+      }
+
+      const share = owner.ownershipShare.trim() ? Number(owner.ownershipShare) : null;
+      const area = owner.preferredArea.trim() ? Number(owner.preferredArea) : null;
+      if (share !== null && (!Number.isFinite(share) || share <= 0)) {
+        setError(`Ownership share for Owner ${ownerNumber} must be positive.`);
+        return;
+      }
+      if (area !== null && (!Number.isFinite(area) || area <= 0)) {
+        setError(`Preferred plot area for Owner ${ownerNumber} must be positive.`);
+        return;
+      }
+
+      parsedOwners.push({
+        display_name: owner.displayName.trim(),
+        user_id: owner.linkedUserId || null,
+        contact_reference: owner.contactReference.trim() || null,
+        ownership_share: share,
+        preferred_plot_area_sqm: area,
+      });
+    }
+
+    setAddingBulk(true);
+    try {
+      await addOwners(token, projectId, parsedOwners);
+      setBulkOwners([createOwnerDraft(), createOwnerDraft()]);
+      setBulkFormOpen(false);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add owners.");
+    } finally {
+      setAddingBulk(false);
     }
   }
 
@@ -310,6 +395,173 @@ export function OwnersTab({
             </div>
           </div>
         </form>
+      )}
+
+      {canAddOwners && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">Add multiple owners</h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Add 2–50 co-owners together. The batch is saved as one operation.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBulkFormOpen((open) => !open)}
+              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {bulkFormOpen ? "Close" : "Add multiple owners"}
+            </button>
+          </div>
+
+          {bulkFormOpen && (
+            <form onSubmit={(event) => void handleAddOwnersBulk(event)} className="mt-4 space-y-3">
+              {bulkOwners.map((owner, index) => (
+                <fieldset
+                  key={index}
+                  className="rounded-lg border border-slate-200 p-3"
+                >
+                  <legend className="px-1 text-xs font-semibold text-slate-700">
+                    Owner {index + 1}
+                  </legend>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <label
+                        htmlFor={`bulk-owner-name-${index}`}
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Owner name
+                      </label>
+                      <input
+                        id={`bulk-owner-name-${index}`}
+                        aria-label={`Owner ${index + 1} name`}
+                        type="text"
+                        required
+                        value={owner.displayName}
+                        onChange={(event) =>
+                          updateBulkOwner(index, "displayName", event.target.value)
+                        }
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`bulk-owner-share-${index}`}
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Ownership share
+                      </label>
+                      <input
+                        id={`bulk-owner-share-${index}`}
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={owner.ownershipShare}
+                        onChange={(event) =>
+                          updateBulkOwner(index, "ownershipShare", event.target.value)
+                        }
+                        placeholder="Optional"
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`bulk-owner-area-${index}`}
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Preferred plot area (m²)
+                      </label>
+                      <input
+                        id={`bulk-owner-area-${index}`}
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={owner.preferredArea}
+                        onChange={(event) =>
+                          updateBulkOwner(index, "preferredArea", event.target.value)
+                        }
+                        placeholder="Optional"
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`bulk-owner-contact-${index}`}
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Contact
+                      </label>
+                      <input
+                        id={`bulk-owner-contact-${index}`}
+                        type="text"
+                        value={owner.contactReference}
+                        onChange={(event) =>
+                          updateBulkOwner(index, "contactReference", event.target.value)
+                        }
+                        placeholder="Optional phone or note"
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`bulk-owner-user-${index}`}
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Link login account
+                      </label>
+                      <select
+                        id={`bulk-owner-user-${index}`}
+                        value={owner.linkedUserId}
+                        onChange={(event) =>
+                          updateBulkOwner(index, "linkedUserId", event.target.value)
+                        }
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+                      >
+                        <option value="">No linked login yet</option>
+                        {members.map((member) => (
+                          <option key={member.user_id} value={member.user_id}>
+                            {member.display_name} ({member.role})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {bulkOwners.length > 2 && (
+                      <div className="flex items-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBulkOwners((current) => current.filter((_, i) => i !== index))
+                          }
+                          className="text-sm font-medium text-rose-700 hover:underline"
+                        >
+                          Remove owner
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </fieldset>
+              ))}
+              <div className="flex flex-wrap justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={bulkOwners.length >= 50}
+                  onClick={() => setBulkOwners((current) => [...current, createOwnerDraft()])}
+                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  + Add another owner
+                </button>
+                <button
+                  type="submit"
+                  disabled={addingBulk}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {addingBulk ? "Adding owners..." : `Add ${bulkOwners.length} owners`}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
       )}
 
       {owners.length === 0 ? (

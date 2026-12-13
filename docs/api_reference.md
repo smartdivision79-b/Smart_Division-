@@ -48,6 +48,7 @@ All responses include security hardening headers (`X-Content-Type-Options: nosni
 | `GET` | `/projects/{project_id}/members` | Any active member | List members; masks personal emails for non-owners (`200`, `403`). |
 | `PATCH` | `/projects/{project_id}/members/{member_id}` | `project_owner` | Change member role, approver status, or invitation status (`200`, `403`). |
 | `POST` | `/projects/{project_id}/owners` | Owner / Prof. Editor | Create landowner (optional `user_id`, `ownership_share`, `preferred_plot_area_sqm`) (`201`, `403`, `422`). |
+| `POST` | `/projects/{project_id}/owners/bulk` | Owner / Prof. Editor | Atomically create 2–50 landowners with optional account links, shares, contact references, and preferred areas (`201`, `400`, `403`, `409`, `422`). |
 | `GET` | `/projects/{project_id}/owners` | Any active member | List owners and current preferences; masks `contact_reference` for non-owners (`200`). |
 | `PATCH` | `/owners/{owner_id}` | Owner / Self (`participant`) | Update landowner; only `project_owner` may change `ownership_share` (`200`, `403`). |
 | `PUT` | `/owners/{owner_id}/preferences` | Owner / Self (`participant`) | Append new versioned landowner preferences (`version + 1`, marks old non-current) (`200`, `403`). |

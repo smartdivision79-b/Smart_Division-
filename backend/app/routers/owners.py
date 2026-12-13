@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.security import get_current_user, require_project_access
@@ -12,6 +13,7 @@ from app.models.project import ProjectMember
 from app.models.user import User, utc_now
 from app.schemas.owner import (
     OwnerCreate,
+    OwnerBulkCreate,
     OwnerPreferenceHistoryResponse,
     OwnerPreferenceRead,
     OwnerPreferencesPut,
@@ -155,6 +157,85 @@ def add_owner(
     session.commit()
     session.refresh(owner)
     return _owner_to_read(owner, [], can_view_contact=True)
+
+
+@router.post(
+    "/projects/{project_id}/owners/bulk",
+    response_model=list[OwnerRead],
+    status_code=status.HTTP_201_CREATED,
+)
+def add_owners_bulk(
+    project_id: str,
+    payload: OwnerBulkCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> list[OwnerRead]:
+    """Add multiple owners atomically after validating permissions and links."""
+    require_project_access(
+        session,
+        project_id,
+        current_user,
+        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+    )
+
+    owner_count = session.exec(
+        select(func.count(Owner.id)).where(Owner.project_id == project_id)
+    ).one()
+    if int(owner_count) + len(payload.owners) > MAX_OWNERS_PER_PROJECT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Maximum practical limit of {MAX_OWNERS_PER_PROJECT} owners reached.",
+        )
+
+    linked_user_ids = [owner.user_id for owner in payload.owners if owner.user_id is not None]
+    if len(linked_user_ids) != len(set(linked_user_ids)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Each linked account can only be assigned to one owner in a project.",
+        )
+    for user_id in linked_user_ids:
+        _validate_owner_user_link(session, project_id, user_id)
+
+    new_owners = [
+        Owner(
+            project_id=project_id,
+            user_id=owner.user_id,
+            display_name=owner.display_name,
+            contact_reference=(owner.contact_reference.strip() if owner.contact_reference else None),
+            ownership_share=owner.ownership_share,
+            preferred_plot_area_sqm=owner.preferred_plot_area_sqm,
+        )
+        for owner in payload.owners
+    ]
+    session.add_all(new_owners)
+    try:
+        session.flush()
+        for owner in new_owners:
+            record_audit_event(
+                session,
+                project_id=project_id,
+                actor_id=current_user.id,
+                event_type="owner.added",
+                object_type="owner",
+                object_id=owner.id,
+                after={
+                    "display_name": owner.display_name,
+                    "user_id": owner.user_id,
+                    "ownership_share": owner.ownership_share,
+                    "preferred_plot_area_sqm": owner.preferred_plot_area_sqm,
+                },
+            )
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="One or more linked accounts are already assigned to an owner in this project.",
+        ) from exc
+
+    for owner in new_owners:
+        session.refresh(owner)
+    return [_owner_to_read(owner, [], can_view_contact=True) for owner in new_owners]
 
 
 @router.get("/projects/{project_id}/owners", response_model=list[OwnerRead])

@@ -43,6 +43,12 @@ class OwnerCreate(BaseModel):
         return _validate_positive_finite(value, "Preferred plot area (m2)")
 
 
+class OwnerBulkCreate(BaseModel):
+    """Add several landowner participants to a project in one operation."""
+
+    owners: list[OwnerCreate] = Field(min_length=2, max_length=50)
+
+
 class OwnerUpdate(BaseModel):
     """Update landowner details."""
 

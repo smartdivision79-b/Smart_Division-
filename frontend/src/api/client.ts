@@ -269,6 +269,24 @@ export function addOwner(
   });
 }
 
+export function addOwners(
+  token: string,
+  projectId: string,
+  owners: Array<{
+    display_name: string;
+    user_id?: string | null;
+    contact_reference?: string | null;
+    ownership_share?: number | null;
+    preferred_plot_area_sqm?: number | null;
+  }>,
+): Promise<Owner[]> {
+  return request<Owner[]>(`/projects/${projectId}/owners/bulk`, {
+    method: "POST",
+    token,
+    body: { owners },
+  });
+}
+
 export function updateOwner(
   token: string,
   ownerId: string,

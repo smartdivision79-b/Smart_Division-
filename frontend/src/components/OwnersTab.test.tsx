@@ -84,4 +84,52 @@ describe("OwnersTab", () => {
       expect(onRefresh).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("submits multiple owners together", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify([]), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <OwnersTab
+        token="tok"
+        projectId="p1"
+        currentUserId="u1"
+        currentUserRole="project_owner"
+        unitSystem="metric"
+        owners={SAMPLE_OWNERS}
+        members={SAMPLE_MEMBERS}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add multiple owners" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Owner 1 name" }), {
+      target: { value: "Owner B" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Owner 2 name" }), {
+      target: { value: "Owner C" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Ownership share", { selector: "input" })[0], {
+      target: { value: "60" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 owners" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+    const [, options] = fetchMock.mock.calls[0];
+    expect(fetchMock.mock.calls[0][0]).toContain("/projects/p1/owners/bulk");
+    expect(JSON.parse(String(options?.body))).toMatchObject({
+      owners: [
+        { display_name: "Owner B", ownership_share: 60 },
+        { display_name: "Owner C", ownership_share: null },
+      ],
+    });
+  });
 });
