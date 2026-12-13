@@ -22,10 +22,7 @@ services:
       - key: STORAGE_DIR
         value: /tmp/smart-division-storage
       - key: CORS_ORIGINS
-        fromService:
-          type: web
-          name: smart-division-frontend
-          envVarKey: RENDER_EXTERNAL_URL
+        value: https://smart-division-frontend.onrender.com
 
   - type: web
     name: smart-division-frontend
