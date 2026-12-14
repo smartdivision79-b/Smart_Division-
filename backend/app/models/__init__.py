@@ -20,6 +20,7 @@ from app.models.parcel import (
     ParcelGeometryVersion,
     ParcelRegistration,
     SurveyDocument,
+    SurveyVerificationRecord,
 )
 from app.models.project import LayoutConstraint, Project, ProjectMember
 from app.models.rules import ExtractedRule, RuleSource
@@ -58,6 +59,7 @@ __all__ = [
     "RuleSource",
     "SharedArea",
     "SurveyDocument",
+    "SurveyVerificationRecord",
     "TerrainDataset",
     "User",
     "Vote",

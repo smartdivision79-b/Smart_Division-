@@ -221,28 +221,46 @@ def _compute_owner_targets(
     if shared_policy == SharedAreaPolicy.PRESERVE_OWNER_TARGETS:
         targets: list[tuple[dict[str, Any], float]] = []
         missing_targets: list[str] = []
+        missing_target_ids: list[str] = []
+        owner_targets_summary: list[dict[str, Any]] = []
         for owner in owners:
             oid = owner["id"]
             explicit_target = owner.get("preferred_plot_area_sqm")
             for pref in prefs_by_owner.get(oid, []):
                 if pref.get("preference_type") == PreferenceType.TARGET_AREA_SQM.value:
                     explicit_target = float(pref["value_json"]["area_sqm"])
-            if explicit_target is None or explicit_target <= 0:
+            valid_target = (
+                float(explicit_target) if explicit_target and explicit_target > 0 else None
+            )
+            owner_targets_summary.append(
+                {
+                    "owner_id": oid,
+                    "display_name": owner["display_name"],
+                    "target_area_sqm": valid_target,
+                }
+            )
+            if valid_target is None:
                 missing_targets.append(owner["display_name"])
+                missing_target_ids.append(oid)
             else:
-                targets.append((owner, float(explicit_target)))
+                targets.append((owner, valid_target))
 
         if missing_targets:
             raise InfeasibleLayoutError(
-                "preserve_owner_targets policy requires a target area for every owner.",
+                "Preserve owner targets policy requires a target area for every owner "
+                f"(missing: {', '.join(missing_targets)}).",
                 {
                     "missing_target_owners": missing_targets,
+                    "missing_target_owner_ids": missing_target_ids,
+                    "owner_targets_summary": owner_targets_summary,
                     "parcel_area_sqm": parcel_area_sqm,
                     "allocatable_area_sqm": allocatable_area,
                     "violated_constraints": ["missing_owner_target_areas"],
                     "suggestions": [
-                        "Set preferred plot area (m²) or target_area_sqm for each owner.",
-                        "Or switch shared-area policy to 'deduct_shared_first'.",
+                        "Enter preferred plot area (m²) for every missing owner in the "
+                        "Owner Targets checklist or Owners tab.",
+                        "Or switch shared-area policy to 'Deduct shared area first' to "
+                        "auto-allocate remaining land.",
                     ],
                 },
             )
@@ -569,6 +587,7 @@ def generate_candidate_layouts(
     area_tolerance_pct: float = 0.5,
     preferred_road_side: str | None = None,
     parcel_is_verified: bool = True,
+    parcel_survey_verification_status: str | None = None,
     parcel_validation_status: str | None = None,
 ) -> list[GeneratedCandidateLayout]:
     """Generate genuinely distinct, deterministic candidate subdivision layouts."""
@@ -717,6 +736,8 @@ def generate_candidate_layouts(
         ("central_spine_opposing", "Option B — Central Spine Road + Opposing Plots"),
         ("edge_road_west_horizontal", edge_road_specs["edge_road_west_horizontal"][0]),
         ("vertical_spine_opposing", "Option D — Vertical Spine Road + Opposing Plots"),
+        ("edge_road_north_vertical", edge_road_specs["edge_road_north_vertical"][0]),
+        ("edge_road_east_horizontal", edge_road_specs["edge_road_east_horizontal"][0]),
     ]
     preferred_strategy = (
         side_to_strategy.get(preferred_road_side.lower()) if preferred_road_side else None
@@ -728,9 +749,16 @@ def generate_candidate_layouts(
     else:
         strategy_catalog = base_catalog
 
+    target_count = max(2, num_alternatives)
     candidates: list[GeneratedCandidateLayout] = []
     for idx, (strategy_key, title) in enumerate(strategy_catalog):
-        if len(candidates) >= max(2, num_alternatives):
+        clean_count = sum(
+            1
+            for cand in candidates
+            if cand.validation.overall_status != LayoutStatus.INVALID
+            and all(pm.min_width_m >= 6.0 for pm in cand.validation.plot_metrics.values())
+        )
+        if clean_count >= target_count:
             break
 
         ordered = _order_owners_for_slots(
@@ -964,10 +992,18 @@ def generate_candidate_layouts(
             owner_preferences_by_owner=prefs_by_owner,
             area_tolerance_pct=area_tolerance_pct,
             parcel_is_verified=parcel_is_verified,
+            parcel_survey_verification_status=parcel_survey_verification_status,
             parcel_validation_status=parcel_validation_status,
             has_unverified_owners=has_unverified_owners,
             water_body_present=water_union is not None,
         )
+
+        allocated_total = (
+            sum(float(p.geom.area) for p in plots)
+            + sum(float(r.area) for r in roads)
+            + sum(float(s.area) for s in shared_areas)
+        )
+        leftover_area_sqm = round(max(0.0, float(parcel_geom.area) - allocated_total), 4)
 
         candidates.append(
             GeneratedCandidateLayout(
@@ -984,6 +1020,7 @@ def generate_candidate_layouts(
                     "shared_road_area_sqm": additional_road_area,
                     "road_width_m": road_width_m,
                     "area_tolerance_pct": area_tolerance_pct,
+                    "leftover_area_sqm": leftover_area_sqm,
                     "owner_order": [p.owner_id for p in plots],
                     "preference_aware_assignment": True,
                     "parcel_is_verified": parcel_is_verified,
@@ -1005,13 +1042,19 @@ def generate_candidate_layouts(
             },
         )
 
-    # Prefer valid candidates first, honoring explicit preferred strategy as tie-breaker
+    # Prefer valid, non-narrow, minimal-leftover candidates first; keep preferred side tie-breaker
     candidates.sort(
         key=lambda c: (
             0
             if c.validation.overall_status == LayoutStatus.VALID
             else (1 if c.validation.overall_status == LayoutStatus.REVIEW_REQUIRED else 2),
+            sum(
+                1
+                for pm in c.validation.plot_metrics.values()
+                if pm.min_width_m < 6.0 or pm.compactness < 0.35
+            ),
             0 if preferred_strategy and c.strategy == preferred_strategy else 1,
+            round(float(c.parameters_json.get("leftover_area_sqm", 0.0)), 2),
         )
     )
-    return candidates
+    return candidates[:target_count]

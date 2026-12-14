@@ -21,7 +21,9 @@ import {
   type GeoPolygonMeasurement,
   type LatLngPoint,
 } from "../../utils/gisGeometry";
-import { FARMER_COPY, speakStepGuidance, type AppLanguage } from "../../utils/i18n";
+import { useI18n } from "../../i18n/I18nContext";
+import { LanguageSelector } from "../LanguageSelector";
+import { getFarmerCopy, speakStepGuidance, type AppLanguage } from "../../utils/i18n";
 import { convertAreaFromSqmAllUnits, formatAreaValueInUnit } from "../../utils/units";
 import { LandRegistrationMap } from "./LandRegistrationMap";
 import {
@@ -116,13 +118,14 @@ export function FarmerLandWizard({
   onCompleted,
   onCancel,
 }: FarmerLandWizardProps) {
-  const [localLang, setLocalLang] = useState<AppLanguage>(language);
+  const { language: contextLanguage } = useI18n();
+  const [localLang, setLocalLang] = useState<AppLanguage>(language || contextLanguage);
   useEffect(() => {
-    setLocalLang(language);
-  }, [language]);
+    setLocalLang(language || contextLanguage);
+  }, [language, contextLanguage]);
 
   const isTe = localLang === "te";
-  const copy = FARMER_COPY[localLang];
+  const copy = getFarmerCopy(localLang);
 
   const [step, setStepState] = useState<1 | 2 | 3 | 4 | 5>(editingParcel ? 2 : 1);
   const [visitedStep2, setVisitedStep2] = useState<boolean>(Boolean(editingParcel));
@@ -461,6 +464,10 @@ export function FarmerLandWizard({
               తెలుగు
             </button>
           </div>
+          <LanguageSelector
+            compact
+            onSelectLanguage={(code) => setLocalLang(code)}
+          />
           <button
             type="button"
             onClick={handleSpeakCurrentStep}

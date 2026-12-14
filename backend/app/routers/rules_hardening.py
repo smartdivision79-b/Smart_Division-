@@ -119,6 +119,7 @@ def export_my_personal_data(
             "id": current_user.id,
             "email": current_user.email,
             "display_name": current_user.display_name,
+            "preferred_language": current_user.preferred_language,
             "created_at": current_user.created_at.isoformat(),
         },
         memberships=[

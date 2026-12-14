@@ -91,6 +91,8 @@ export type ParcelSourceStatus =
   | "manual_unverified"
   | "sketch_unverified";
 
+export type SurveyVerificationStatus = "pending" | "under_review" | "verified" | "rejected";
+
 export type ValidationStatus = "valid" | "invalid" | "review_required";
 
 export type SiteFeatureType =
@@ -103,11 +105,19 @@ export type SiteFeatureType =
   | "restricted_zone"
   | "shared_facility";
 
+export interface LanguageOption {
+  code: string;
+  english_name: string;
+  native_name: string;
+  dir: "ltr" | "rtl";
+}
+
 export interface User {
   id: string;
   email: string;
   display_name: string;
   status: string;
+  preferred_language?: string;
   created_at: string;
 }
 
@@ -450,6 +460,7 @@ export interface Parcel {
   source_authority: string | null;
   stated_accuracy: string | null;
   is_verified_geometry: boolean;
+  survey_verification_status?: SurveyVerificationStatus;
   active_version: number;
   created_by: string;
   created_at: string;
@@ -584,12 +595,30 @@ export interface ParcelGeometryVersion {
   created_at: string;
 }
 
+export interface SurveyVerificationRecord {
+  id: string;
+  parcel_id: string;
+  project_id: string;
+  from_status: SurveyVerificationStatus;
+  to_status: SurveyVerificationStatus;
+  decision_by: string;
+  reviewer_name?: string | null;
+  reviewer_role: string;
+  source_authority?: string | null;
+  survey_date?: string | null;
+  evidence_document_id?: string | null;
+  notes: string;
+  review_scope_note: string;
+  created_at: string;
+}
+
 export interface ParcelGeometryResponse {
   parcel: Parcel;
   active_geometry: ParcelGeometryVersion | null;
   source_document: SurveyDocument | null;
   registration?: ParcelRegistration | null;
   attachments?: ParcelAttachment[];
+  verification_history?: SurveyVerificationRecord[];
   versions: ParcelGeometryVersion[];
 }
 

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { createConstraint, updateConstraint } from "../../api/client";
+import { useI18n } from "../../i18n/I18nContext";
 import type {
   ConstraintSeverity,
   ConstraintSource,
@@ -23,6 +24,7 @@ export function ConstraintsTab({
   constraints,
   onRefresh,
 }: ConstraintsTabProps) {
+  const { t } = useI18n();
   const canEdit = isTechnicalEditorRole(currentUserRole);
 
   const [type, setType] = useState("shared_road_reserve");
@@ -93,7 +95,7 @@ export function ConstraintsTab({
           className="rounded-xl border border-slate-200 bg-slate-50 p-4"
         >
           <h3 className="text-sm font-semibold text-slate-900">
-            Add Layout Constraint / Engineering Rule
+            {t("workspaceModules.constraintsTitle")}
           </h3>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>

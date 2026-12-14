@@ -21,7 +21,9 @@ import httpx
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
+from app.core.assistant_i18n import format_multilingual_deterministic_reply
 from app.core.config import settings
+from app.core.i18n import get_language_spec, normalize_language_code
 from app.core.security import TECHNICAL_EDITOR_ROLES, require_project_access
 from app.models.ai import AiAction, AiConversation, AiMessage
 from app.models.enums import (
@@ -211,7 +213,7 @@ def _classify_intent(text: str) -> AiIntent:
     """Classify the user's message into one of the eight Blueprint AI intents."""
     lower = text.lower().strip()
 
-    # Why / causation / numeric difference questions
+    # Why / causation / numeric difference questions (multilingual keywords supported)
     if any(
         kw in lower
         for kw in [
@@ -226,6 +228,20 @@ def _classify_intent(text: str) -> AiIntent:
             "invalid",
             "difference",
             "lost",
+            "क्यों",
+            "కారణం",
+            "ఎందుకు",
+            "ஏன்",
+            "ಏಕೆ",
+            "por qué",
+            "pourquoi",
+            "warum",
+            "لماذا",
+            "为什么",
+            "なぜ",
+            "por que",
+            "почему",
+            "کیوں",
         ]
     ):
         return AiIntent.WHY_EXPLAIN
@@ -244,13 +260,42 @@ def _classify_intent(text: str) -> AiIntent:
             "best option",
             "trade-off",
             "tradeoff",
+            "तुलना",
+            "పోల్చు",
+            "ஒப்பிடு",
+            "மதிப்பிடு",
+            "comparar",
+            "comparer",
+            "vergleichen",
+            "قارن",
+            "مقارنة",
+            "比较",
+            "比較",
+            "сравнить",
+            "موازنہ",
         ]
     ):
         return AiIntent.COMPARE
 
     # Voting / approval requests
     if any(
-        kw in lower for kw in ["vote ", "cast vote", "vote for", "approve option", "approve layout"]
+        kw in lower
+        for kw in [
+            "vote ",
+            "cast vote",
+            "vote for",
+            "approve option",
+            "approve layout",
+            "आमोद",
+            "मतदान",
+            "ओट",
+            "ఓటు",
+            "ఆమోద",
+            "votar",
+            "voter",
+            "تصويت",
+            "投票",
+        ]
     ):
         return AiIntent.APPROVAL
 
@@ -265,6 +310,17 @@ def _classify_intent(text: str) -> AiIntent:
             "change road",
             "regenerate layout",
             "regenerate option",
+            "सड़क",
+            "రోడ్డు",
+            "சாலை",
+            "camino",
+            "carretera",
+            "route",
+            "straße",
+            "طريق",
+            "道路",
+            "дорог",
+            "سڑک",
         ]
     ):
         return AiIntent.EDIT_REQUEST
@@ -279,6 +335,13 @@ def _classify_intent(text: str) -> AiIntent:
             "new option",
             "subdivide",
             "run subdivision",
+            "विभाजन",
+            "సృష్టించు",
+            "generar",
+            "générer",
+            "تقسيم",
+            "分割",
+            "разделить",
         ]
     ):
         return AiIntent.GENERATE
@@ -299,6 +362,15 @@ def _classify_intent(text: str) -> AiIntent:
             "must have",
             "hard constraint",
             "nice to have",
+            "प्राथमिकता",
+            "ప్రాధాన్యత",
+            "पसंद",
+            "preferencia",
+            "préférence",
+            "تفضيل",
+            "ترجیح",
+            "偏好",
+            "希望",
         ]
     ):
         return AiIntent.COLLECT
@@ -325,9 +397,18 @@ def _match_layout_in_text(
 
 def _extract_road_side(text: str) -> str | None:
     lower = text.lower()
+    side_aliases = {
+        "north": ["north", "उत्तर", "ఉత్తర", "norte", "nord", "شمال", "север", "شمالی", "北"],
+        "south": ["south", "दक्षिण", "దక్షిణ", "sur", "sud", "süd", "جنوب", "юг", "南"],
+        "east": ["east", "पूर्व", "తూర్పు", "este", "est", "ost", "شرق", "восток", "东", "東"],
+        "west": ["west", "पश्चिम", "పడమర", "oeste", "ouest", "غرب", "запад", "西"],
+    }
     for side in ("north", "south", "east", "west"):
         if re.search(rf"\b{side}\b", lower):
             return side
+        for alias in side_aliases[side]:
+            if alias in lower:
+                return side
     return None
 
 
@@ -359,8 +440,115 @@ def _extract_owner_from_text(
     return None
 
 
+def _build_project_readiness_checks(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Compute factual ownership-share, missing-info, and survey-verification readiness items."""
+    project: Project = ctx["project"]
+    active_parcel: Parcel | None = ctx.get("active_parcel")
+    parcel_ver: ParcelGeometryVersion | None = ctx.get("parcel_version")
+    parcel_reg: ParcelRegistration | None = ctx.get("parcel_registration")
+    owners: list[Owner] = ctx["owners"]
+    prefs_by_owner: dict[str, list[dict[str, Any]]] = {
+        o["id"]: o.get("preferences", []) for o in ctx["sanitized_owners"]
+    }
+
+    entered_share_total = round(
+        sum(float(o.ownership_share) for o in owners if o.ownership_share is not None), 2
+    )
+    unknown_share_owners = [o.display_name for o in owners if o.ownership_share is None]
+    unverified_owners = [
+        o.display_name for o in owners if o.ownership_verification_status.value != "records_checked"
+    ]
+    missing_target_owners: list[str] = []
+    for o in owners:
+        has_pref_target = any(
+            p.get("preference_type") == "target_area_sqm"
+            and isinstance((p.get("value_json") or {}).get("area_sqm"), (int, float))
+            and float(p["value_json"]["area_sqm"]) > 0
+            for p in prefs_by_owner.get(o.id, [])
+        )
+        if not ((o.preferred_plot_area_sqm and o.preferred_plot_area_sqm > 0) or has_pref_target):
+            missing_target_owners.append(o.display_name)
+
+    missing_items: list[str] = []
+    survey_checks: list[str] = []
+
+    if active_parcel is None:
+        missing_items.append("No parcel created yet.")
+        survey_checks.append("Register parcel boundary or import a GeoJSON survey boundary.")
+    else:
+        if parcel_ver is None:
+            missing_items.append("Parcel has no boundary geometry (draw on map or import GeoJSON).")
+        sv_status = active_parcel.survey_verification_status.value
+        if sv_status != "verified":
+            survey_checks.append(
+                f"Parcel survey workflow is `{sv_status}` — submit/review survey documents with "
+                "an authorized surveyor or project owner."
+            )
+        if not active_parcel.is_verified_geometry:
+            survey_checks.append(
+                "Geometry is currently map-derived or manual provisional — verify boundary points "
+                "with licensed surveyor survey/FMB."
+            )
+        if not (active_parcel.source_authority or "").strip():
+            missing_items.append("Survey source authority / licensed surveyor name not recorded.")
+        if not (active_parcel.survey_date or "").strip():
+            missing_items.append("Survey / measurement date not recorded.")
+        if parcel_reg is None or (
+            not parcel_reg.village.strip()
+            and not parcel_reg.city.strip()
+            and not parcel_reg.district.strip()
+        ):
+            missing_items.append("Location hierarchy (village/city, district, state) incomplete.")
+        if parcel_reg is None or not parcel_reg.survey_number.strip():
+            missing_items.append(
+                "Official survey number reference not recorded (optional for draft)."
+            )
+
+    if not owners:
+        missing_items.append("No active co-owners added.")
+    else:
+        if unknown_share_owners:
+            missing_items.append(
+                f"Ownership share % missing for: {', '.join(unknown_share_owners)}."
+            )
+        elif abs(entered_share_total - 100.0) > 0.01:
+            missing_items.append(
+                f"Entered ownership shares total {entered_share_total:.1f}% instead of 100.0%."
+            )
+        if unverified_owners:
+            survey_checks.append(
+                f"Ownership record reference still unverified for {len(unverified_owners)} "
+                f"owner(s) ({', '.join(unverified_owners)})."
+            )
+        if (
+            project.shared_area_policy == SharedAreaPolicy.PRESERVE_OWNER_TARGETS
+            and missing_target_owners
+        ):
+            missing_items.append(
+                "`preserve_owner_targets` requires target area (m²) for: "
+                f"{', '.join(missing_target_owners)}."
+            )
+
+    return {
+        "entered_share_total_pct": entered_share_total,
+        "unknown_share_owners": unknown_share_owners,
+        "unverified_owner_count": len(unverified_owners),
+        "missing_target_area_owners": missing_target_owners,
+        "survey_verification_status": (
+            active_parcel.survey_verification_status.value if active_parcel else "none"
+        ),
+        "missing_project_info": missing_items,
+        "planning_survey_checks": survey_checks,
+        "planning_disclaimer": (
+            "Planning readiness checks only: AI & Smart Division do NOT certify legal ownership, "
+            "title validity, or statutory compliance."
+        ),
+    }
+
+
 def _build_explain_reply(ctx: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     project: Project = ctx["project"]
+    active_parcel: Parcel | None = ctx.get("active_parcel")
     parcel_ver: ParcelGeometryVersion | None = ctx["parcel_version"]
     owners: list[Owner] = ctx["owners"]
     constraints: list[LayoutConstraint] = ctx["constraints"]
@@ -368,10 +556,12 @@ def _build_explain_reply(ctx: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     selected: Layout | None = ctx["selected_layout"]
     scorecards: dict[str, dict[str, Any]] = ctx["scorecards"]
     tally = ctx["vote_tally"]
+    readiness = _build_project_readiness_checks(ctx)
 
     parcel_desc = (
         f"projected parcel in `{parcel_ver.projected_crs}` measuring "
-        f"`{parcel_ver.area_sqm:,.1f} m²`"
+        f"`{parcel_ver.area_sqm:,.1f} m²` (survey status: "
+        f"`{active_parcel.survey_verification_status.value if active_parcel else 'pending'}`)"
         if parcel_ver is not None
         else "no boundary geometry imported yet"
     )
@@ -380,7 +570,9 @@ def _build_explain_reply(ctx: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         f"Project **{project.name}** is currently in status `{project.status.value}` "
         f"using `{project.allocation_mode.value}` allocation and "
         f"`{project.shared_area_policy.value}` shared-area policy.",
-        f"- **Site & owners**: {parcel_desc}; {len(owners)} active owner(s) and "
+        f"- **Site & owners**: {parcel_desc}; {len(owners)} active owner(s) "
+        f"(recorded shares total `{readiness['entered_share_total_pct']:.1f}%`, "
+        f"records unverified for {readiness['unverified_owner_count']}/{len(owners)}) and "
         f"{len(constraints)} active constraint(s).",
     ]
 
@@ -402,15 +594,33 @@ def _build_explain_reply(ctx: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         f"({tally.active_valid_vote_count}/{tally.required_approver_count} "
         f"required approver votes recorded)."
     )
+    if readiness["missing_project_info"]:
+        lines.append(
+            "- **Missing project info checklist**: " + " | ".join(readiness["missing_project_info"])
+        )
+    else:
+        lines.append("- **Missing project info checklist**: Core project fields recorded.")
+
+    if readiness["planning_survey_checks"]:
+        lines.append(
+            "- **Planning survey checks**: " + " | ".join(readiness["planning_survey_checks"])
+        )
+
     lines.append(
         "_Note: All calculations come from the geometry & fairness engines. "
-        "Smart Division provides planning support only—not legal title transfer "
-        "or statutory survey verification._"
+        "Smart Division provides planning readiness support only—not legal title ownership "
+        "certification or statutory survey compliance._"
     )
 
     trace = {
         "ai_provider": settings.ai_provider if settings.ai_api_key else "deterministic_offline",
-        "read_only_tools_called": ["get_project_context", "get_parcel_geometry", "get_vote_tally"],
+        "read_only_tools_called": [
+            "get_project_context",
+            "get_parcel_geometry",
+            "get_owner_share_summary",
+            "get_survey_verification_status",
+            "get_vote_tally",
+        ],
         "grounding_sources": [
             f"project:{project.id}",
             f"parcel_version:{parcel_ver.id}" if parcel_ver else "parcel:none",
@@ -860,6 +1070,11 @@ def _build_sanitized_llm_context(ctx: dict[str, Any]) -> dict[str, Any]:
             "name": active_parcel.name if active_parcel else None,
             "source_status": active_parcel.source_status.value if active_parcel else None,
             "is_verified_geometry": active_parcel.is_verified_geometry if active_parcel else False,
+            "survey_verification_status": (
+                active_parcel.survey_verification_status.value if active_parcel else "pending"
+            ),
+            "source_authority": active_parcel.source_authority if active_parcel else None,
+            "survey_date": active_parcel.survey_date if active_parcel else None,
             "area_sqm": parcel_ver.area_sqm
             if parcel_ver is not None
             else (active_parcel.area_sqm if active_parcel else None),
@@ -959,6 +1174,7 @@ def _build_sanitized_llm_context(ctx: dict[str, Any]) -> dict[str, Any]:
         },
         "parcel": parcel_info,
         "land_registration": registration_info,
+        "readiness_and_survey_checks": _build_project_readiness_checks(ctx),
         "owners": ctx["sanitized_owners"],
         "constraints": [
             {
@@ -1023,9 +1239,11 @@ def _call_openai_chat(
     has_pending_action: bool,
     ctx: dict[str, Any],
     history_messages: list[dict[str, str]],
+    target_language: str = "en",
 ) -> tuple[str, dict[str, Any]]:
     """Invoke OpenAI Chat Completions grounded strictly on sanitized project telemetry."""
     sanitized_context = _build_sanitized_llm_context(ctx)
+    lang_spec = get_language_spec(target_language)
     system_prompt = (
         "You are the Smart Division AI Planning Assistant helping landowners and engineers "
         "understand land subdivision options, fairness scorecards, parcel geometry, GIS location "
@@ -1037,15 +1255,18 @@ def _call_openai_chat(
         "2. Geometry & fairness engines calculate all numbers; never alter or contradict numeric "
         "values from DETERMINISTIC_BASELINE_REPLY.\n"
         "3. Smart Division provides planning support only, not statutory government survey\n"
-        "verification or legal title transfer. Keep draft/user-entered status clear.\n"
+        "verification or legal title transfer. Keep legal disclaimers accurate and unaltered.\n"
         "4. Never claim you already saved preferences, changed geometry, generated layouts, "
-        "or cast\n"
-        "votes directly. If HAS_PENDING_ACTION is true, clearly tell the user to click Confirm & "
-        "Execute below to apply the pending action.\n"
-        "5. Respond clearly in concise beginner-friendly markdown (matching the user's language, "
-        "including English or Telugu, if requested)."
+        "or cast votes directly. If HAS_PENDING_ACTION is true, clearly tell the user to click "
+        "Confirm & Execute below to apply the pending action.\n"
+        "5. Respond clearly in concise beginner-friendly markdown in the user's requested "
+        f"language: {lang_spec.english_name} ({lang_spec.native_name}) [code={lang_spec.code}]. "
+        "Do NOT translate away exact numeric land measurements (m², sq ft, acres, cents, %), "
+        "CRS codes, or plot identifiers."
     )
     grounding_message = (
+        f"TARGET_RESPONSE_LANGUAGE: {lang_spec.english_name} ({lang_spec.native_name}) "
+        f"[{lang_spec.code}]\n"
         f"INTENT: {reply_intent.value}\n"
         f"HAS_PENDING_ACTION: {str(has_pending_action).lower()}\n"
         f"DETERMINISTIC_BASELINE_REPLY:\n{deterministic_reply}\n\n"
@@ -1100,8 +1321,12 @@ def handle_assistant_message(
     current_user: User,
     content: str,
     source_layout_id: str | None = None,
+    preferred_language: str | None = None,
 ) -> tuple[AiConversation, AiMessage, AiMessage, AiAction | None]:
     """Process one user prompt without performing unconfirmed state mutations."""
+    target_lang = normalize_language_code(
+        preferred_language or current_user.preferred_language, strict=False
+    )
     conversation = session.exec(
         select(AiConversation).where(
             AiConversation.project_id == project.id,
@@ -1161,9 +1386,20 @@ def handle_assistant_message(
         session.flush()
         trace["proposed_action_id"] = pending_action.id
 
+    trace["response_language"] = target_lang
+    readiness_info = _build_project_readiness_checks(ctx)
+    baseline_reply_localized = format_multilingual_deterministic_reply(
+        target_lang=target_lang,
+        english_reply=reply_text,
+        ctx=ctx,
+        readiness=readiness_info,
+        has_pending_action=pending_action is not None,
+    )
+
     if _is_openai_configured():
         if reply_intent == AiIntent.CLARIFICATION:
             trace["ai_provider"] = "deterministic_clarification_gate"
+            reply_text = baseline_reply_localized
         else:
             history_messages = _load_recent_chat_history(
                 session,
@@ -1178,6 +1414,7 @@ def handle_assistant_message(
                     has_pending_action=pending_action is not None,
                     ctx=ctx,
                     history_messages=history_messages,
+                    target_language=target_lang,
                 )
                 reply_text = llm_reply
                 trace["ai_provider"] = "openai"
@@ -1193,6 +1430,9 @@ def handle_assistant_message(
                 trace["ai_provider"] = "openai_fallback_deterministic"
                 trace["ai_model"] = settings.ai_model
                 trace["llm_fallback_reason"] = fallback_reason
+                reply_text = baseline_reply_localized
+    else:
+        reply_text = baseline_reply_localized
 
     assistant_msg = AiMessage(
         conversation_id=conversation.id,

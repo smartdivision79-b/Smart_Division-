@@ -5,6 +5,7 @@ import {
   getAssistantHistory,
   postAssistantMessage,
 } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
 import type { AiAction, AiMessage, LayoutSummary } from "../types/api";
 
 interface AssistantPanelProps {
@@ -15,43 +16,8 @@ interface AssistantPanelProps {
   onClose: () => void;
 }
 
-const STARTER_PROMPTS = [
-  "Explain current project status",
-  "Why are plot areas this size?",
-  "Compare available layout options",
-  "Move the access road to the north side",
-];
-
 function formatIntentBadge(intent: string): string {
   return intent.replaceAll("_", " ");
-}
-
-function formatActionStatus(status: AiAction["status"]): {
-  label: string;
-  className: string;
-} {
-  switch (status) {
-    case "confirmed_executed":
-      return {
-        label: "Confirmed & Executed",
-        className: "bg-emerald-50 text-emerald-700 border-emerald-200",
-      };
-    case "rejected":
-      return {
-        label: "Rejected",
-        className: "bg-slate-100 text-slate-600 border-slate-200",
-      };
-    case "failed":
-      return {
-        label: "Execution Failed",
-        className: "bg-rose-50 text-rose-700 border-rose-200",
-      };
-    default:
-      return {
-        label: "Awaiting Confirmation",
-        className: "bg-amber-50 text-amber-800 border-amber-200",
-      };
-  }
 }
 
 export function AssistantPanel({
@@ -61,6 +27,7 @@ export function AssistantPanel({
   onActionExecuted,
   onClose,
 }: AssistantPanelProps) {
+  const { language, t, tList } = useI18n();
   const [messages, setMessages] = useState<AiMessage[]>([]);
   const [actions, setActions] = useState<AiAction[]>([]);
   const [selectedLayoutId, setSelectedLayoutId] = useState<string>(layouts[0]?.id ?? "");
@@ -70,6 +37,36 @@ export function AssistantPanel({
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const starterPrompts = tList("assistant.starterPrompts");
+
+  function formatActionStatus(status: AiAction["status"]): {
+    label: string;
+    className: string;
+  } {
+    switch (status) {
+      case "confirmed_executed":
+        return {
+          label: t("assistant.confirmedExecuted"),
+          className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+        };
+      case "rejected":
+        return {
+          label: t("assistant.rejected"),
+          className: "bg-slate-100 text-slate-600 border-slate-200",
+        };
+      case "failed":
+        return {
+          label: t("assistant.failed"),
+          className: "bg-rose-50 text-rose-700 border-rose-200",
+        };
+      default:
+        return {
+          label: t("assistant.awaitingConfirm"),
+          className: "bg-amber-50 text-amber-800 border-amber-200",
+        };
+    }
+  }
 
   useEffect(() => {
     if (!selectedLayoutId && layouts.length > 0) {
@@ -104,6 +101,7 @@ export function AssistantPanel({
       const turn = await postAssistantMessage(token, projectId, {
         content: trimmed,
         source_layout_id: selectedLayoutId || null,
+        language,
       });
       setMessages((prev) => [...prev, turn.user_message, turn.assistant_message]);
       if (turn.pending_action) {
@@ -147,24 +145,21 @@ export function AssistantPanel({
 
   return (
     <aside
-      aria-label="AI Planning Assistant"
+      aria-label={t("assistant.title")}
       className="flex flex-col rounded-xl border border-slate-200 bg-white shadow-sm"
     >
       <div className="flex items-start justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900">AI Planning Assistant</h3>
-          <p className="text-[11px] text-slate-600">
-            Reads computed metrics &amp; proposals only. Mutations always wait for your explicit
-            confirmation.
-          </p>
+          <h3 className="text-sm font-semibold text-slate-900">{t("assistant.title")}</h3>
+          <p className="text-[11px] text-slate-600">{t("assistant.subtitle")}</p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Collapse assistant"
+          aria-label={t("assistant.closeBtn")}
           className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100"
         >
-          Collapse
+          {t("assistant.closeBtn")}
         </button>
       </div>
 
@@ -205,14 +200,13 @@ export function AssistantPanel({
 
       <div className="max-h-96 space-y-3 overflow-y-auto px-4 py-3">
         {loading ? (
-          <p className="text-xs text-slate-500">Loading project assistant history...</p>
+          <p className="text-xs text-slate-500">{t("assistant.loadingHistory")}</p>
         ) : messages.length === 0 ? (
           <div className="space-y-2 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3">
-            <p className="text-xs font-medium text-slate-700">
-              Ask about real plot measurements, layout trade-offs, preferences, or propose edits:
-            </p>
+            <p className="text-xs font-medium text-slate-700">{t("assistant.emptyState")}</p>
+            <p className="text-[11px] font-medium text-slate-500">{t("assistant.promptsLabel")}</p>
             <div className="flex flex-wrap gap-1.5">
-              {STARTER_PROMPTS.map((sample) => (
+              {starterPrompts.map((sample) => (
                 <button
                   key={sample}
                   type="button"
@@ -306,7 +300,7 @@ export function AssistantPanel({
                         onClick={() => void handleConfirmDecision(act.id, "confirm")}
                         className="flex-1 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
-                        {busyActionId === act.id ? "Applying..." : "Confirm & Execute"}
+                        {busyActionId === act.id ? "..." : t("assistant.confirmExecuteBtn")}
                       </button>
                       <button
                         type="button"
@@ -314,7 +308,7 @@ export function AssistantPanel({
                         onClick={() => void handleConfirmDecision(act.id, "reject")}
                         className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                       >
-                        Reject
+                        {t("assistant.rejectBtn")}
                       </button>
                     </div>
                   )}
@@ -334,8 +328,8 @@ export function AssistantPanel({
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ask AI to explain, compare, or propose an edit..."
-            aria-label="Assistant prompt"
+            placeholder={t("assistant.inputPlaceholder")}
+            aria-label={t("assistant.inputLabel")}
             className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
           />
           <button
@@ -343,9 +337,10 @@ export function AssistantPanel({
             disabled={sending || !prompt.trim()}
             className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            {sending ? "Sending..." : "Send"}
+            {sending ? t("assistant.sendingBtn") : t("assistant.sendBtn")}
           </button>
         </div>
+        <p className="mt-1.5 text-[10px] text-slate-500">{t("assistant.helpDisclaimer")}</p>
       </form>
     </aside>
   );

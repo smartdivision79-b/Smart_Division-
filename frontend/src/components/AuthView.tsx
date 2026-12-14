@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { loginUser, registerUser } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
 import type { TokenResponse } from "../types/api";
 
 interface AuthViewProps {
@@ -7,6 +8,7 @@ interface AuthViewProps {
 }
 
 export function AuthView({ onAuthenticated }: AuthViewProps) {
+  const { language, t } = useI18n();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -21,7 +23,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
     setSubmitting(true);
 
     if (mode === "register" && password !== confirmPassword) {
-      setError("Passwords do not match.");
+      setError(t("auth.passwordsMismatch"));
       setSubmitting(false);
       return;
     }
@@ -34,10 +36,11 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               email: email.trim(),
               display_name: displayName.trim(),
               password,
+              preferred_language: language,
             });
       onAuthenticated(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed.");
+      setError(err instanceof Error ? err.message : t("auth.authFailedFallback"));
     } finally {
       setSubmitting(false);
     }
@@ -48,14 +51,16 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
         <div className="mb-6">
           <h2 className="text-xl font-semibold text-slate-900">
-            {mode === "login" ? "Sign in to Smart Division" : "Create your account"}
+            {mode === "login" ? t("auth.signInTitle") : t("auth.registerTitle")}
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Collaborate with co-owners, surveyors, and planners on land division proposals.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t("auth.subtitle")}</p>
         </div>
 
-        <div role="tablist" aria-label="Authentication mode" className="mb-5 grid grid-cols-2 rounded-lg bg-slate-100 p-1">
+        <div
+          role="tablist"
+          aria-label={t("auth.modeAria")}
+          className="mb-5 grid grid-cols-2 rounded-lg bg-slate-100 p-1"
+        >
           <button
             type="button"
             role="tab"
@@ -71,7 +76,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            Sign in
+            {t("auth.tabSignIn")}
           </button>
           <button
             type="button"
@@ -87,7 +92,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            Register
+            {t("auth.tabRegister")}
           </button>
         </div>
 
@@ -104,7 +109,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
           {mode === "register" && (
             <div>
               <label htmlFor="auth-name" className="block text-sm font-medium text-slate-700">
-                Full name / Display name
+                {t("auth.nameLabel")}
               </label>
               <input
                 id="auth-name"
@@ -112,7 +117,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 required
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="e.g. Asha Kulkarni"
+                placeholder={t("auth.namePlaceholder")}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
               />
             </div>
@@ -120,7 +125,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
 
           <div>
             <label htmlFor="auth-email" className="block text-sm font-medium text-slate-700">
-              Email address
+              {t("auth.emailLabel")}
             </label>
             <input
               id="auth-email"
@@ -128,14 +133,14 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@example.com"
+              placeholder={t("auth.emailPlaceholder")}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
             />
           </div>
 
           <div>
             <label htmlFor="auth-password" className="block text-sm font-medium text-slate-700">
-              Password
+              {t("auth.passwordLabel")}
             </label>
             <input
               id="auth-password"
@@ -144,15 +149,22 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               minLength={mode === "register" ? 8 : 1}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={mode === "register" ? "At least 8 characters" : "Enter password"}
+              placeholder={
+                mode === "register"
+                  ? t("auth.passwordMinPlaceholder")
+                  : t("auth.passwordEnterPlaceholder")
+              }
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
             />
           </div>
 
           {mode === "register" && (
             <div>
-              <label htmlFor="auth-confirm-password" className="block text-sm font-medium text-slate-700">
-                Confirm password
+              <label
+                htmlFor="auth-confirm-password"
+                className="block text-sm font-medium text-slate-700"
+              >
+                {t("auth.confirmPasswordLabel")}
               </label>
               <input
                 id="auth-confirm-password"
@@ -161,7 +173,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Repeat your password"
+                placeholder={t("auth.confirmPasswordPlaceholder")}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
               />
             </div>
@@ -173,16 +185,15 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
           >
             {submitting
-              ? "Please wait..."
+              ? t("auth.waitingBtn")
               : mode === "login"
-                ? "Sign in"
-                : "Create account"}
+                ? t("auth.submitSignIn")
+                : t("auth.submitRegister")}
           </button>
         </form>
 
         <p className="mt-5 border-t border-slate-100 pt-4 text-xs text-slate-500">
-          No subscription is required per landowner. Participant count represents people sharing
-          land in a project.
+          {t("auth.subscriptionNotice")}
         </p>
       </div>
     </div>

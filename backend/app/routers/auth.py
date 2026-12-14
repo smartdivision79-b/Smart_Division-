@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from app.core.i18n import SUPPORTED_LANGUAGES
 from app.core.security import (
     create_access_token,
     get_current_user,
@@ -13,7 +14,14 @@ from app.core.security import (
 from app.db.session import get_session
 from app.models.enums import UserStatus
 from app.models.user import User
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserRead
+from app.schemas.auth import (
+    LanguageOptionRead,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserProfileUpdate,
+    UserRead,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -23,9 +31,24 @@ def _to_user_read(user: User) -> UserRead:
         id=user.id,
         email=user.email,
         display_name=user.display_name,
+        preferred_language=user.preferred_language,
         status=user.status,
         created_at=user.created_at,
     )
+
+
+@router.get("/languages", response_model=list[LanguageOptionRead])
+def list_supported_languages() -> list[LanguageOptionRead]:
+    """List all supported platform languages in native scripts and text directions."""
+    return [
+        LanguageOptionRead(
+            code=spec.code,
+            english_name=spec.english_name,
+            native_name=spec.native_name,
+            dir=spec.dir,
+        )
+        for spec in SUPPORTED_LANGUAGES.values()
+    ]
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -45,6 +68,7 @@ def register_user(
         email=payload.email,
         display_name=payload.display_name,
         password_hash=hash_password(payload.password),
+        preferred_language=payload.preferred_language,
         status=UserStatus.ACTIVE,
     )
     session.add(user)
@@ -89,4 +113,21 @@ def login_user(
 @router.get("/me", response_model=UserRead)
 def read_current_user(current_user: User = Depends(get_current_user)) -> UserRead:
     """Return the authenticated user's profile."""
+    return _to_user_read(current_user)
+
+
+@router.patch("/me", response_model=UserRead)
+def update_current_user_profile(
+    payload: UserProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> UserRead:
+    """Update the authenticated user's preferred language and/or display name."""
+    if payload.preferred_language is not None:
+        current_user.preferred_language = payload.preferred_language
+    if payload.display_name is not None:
+        current_user.display_name = payload.display_name
+    session.add(current_user)
+    session.commit()
+    session.refresh(current_user)
     return _to_user_read(current_user)

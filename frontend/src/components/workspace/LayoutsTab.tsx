@@ -4,6 +4,7 @@ import {
   generateLayouts,
   getLayoutDetail,
   getPreferenceMatching,
+  updateOwner,
   validateLayout,
 } from "../../api/client";
 import type {
@@ -11,6 +12,7 @@ import type {
   LayoutDetail,
   LayoutStatus,
   LayoutSummary,
+  Owner,
   Parcel,
   PlotGeometryInput,
   PreferenceMatchingReport,
@@ -18,10 +20,13 @@ import type {
   SharedAreaPolicy,
   UnitSystem,
 } from "../../types/api";
+import { useI18n } from "../../i18n/I18nContext";
 import {
   ALLOCATION_MODE_LABELS,
   formatAreaFromSqm,
   formatLengthFromMeters,
+  getAllocationModeLabel,
+  getSharedPolicyLabel,
   isTechnicalEditorRole,
   SHARED_POLICY_LABELS,
 } from "../../utils/units";
@@ -41,8 +46,24 @@ interface LayoutsTabProps {
   defaultMode: AllocationMode;
   defaultPolicy: SharedAreaPolicy;
   parcels: Parcel[];
+  owners?: Owner[];
   layouts: LayoutSummary[];
   onRefresh: () => Promise<void>;
+}
+
+const EMPTY_OWNERS: Owner[] = [];
+
+function resolveOwnerTargetSqm(owner: Owner): number | null {
+  let explicit = owner.preferred_plot_area_sqm;
+  for (const pref of owner.current_preferences ?? []) {
+    if (
+      pref.preference_type === "target_area_sqm" &&
+      typeof pref.value_json.area_sqm === "number"
+    ) {
+      explicit = pref.value_json.area_sqm;
+    }
+  }
+  return explicit !== null && Number.isFinite(explicit) && explicit > 0 ? explicit : null;
 }
 
 const LAYOUT_STATUS_BADGES: Record<LayoutStatus, { label: string; cls: string }> = {
@@ -63,9 +84,11 @@ export function LayoutsTab({
   defaultMode,
   defaultPolicy,
   parcels,
+  owners = EMPTY_OWNERS,
   layouts,
   onRefresh,
 }: LayoutsTabProps) {
+  const { t } = useI18n();
   const canGenerate = isTechnicalEditorRole(currentUserRole);
 
   const usableParcels = parcels.filter((p) => p.active_version >= 1);
@@ -78,6 +101,9 @@ export function LayoutsTab({
 
   const [generating, setGenerating] = useState(false);
   const [validating, setValidating] = useState(false);
+  const [targetDrafts, setTargetDrafts] = useState<Record<string, string>>({});
+  const [savingTargets, setSavingTargets] = useState(false);
+  const [targetNotice, setTargetNotice] = useState<string | null>(null);
   const [matchingReport, setMatchingReport] = useState<PreferenceMatchingReport | null>(null);
   const [matchingLoading, setMatchingLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -131,15 +157,107 @@ export function LayoutsTab({
     void loadLayout();
   }, [loadLayout]);
 
+  const activeOwners = owners.filter((o) => o.status === "active");
+
+  useEffect(() => {
+    setTargetDrafts(() => {
+      const next: Record<string, string> = {};
+      for (const owner of activeOwners) {
+        const resolved = resolveOwnerTargetSqm(owner);
+        next[owner.id] = resolved !== null ? String(resolved) : "";
+      }
+      return next;
+    });
+    // Only re-initialize drafts when owner array/targets change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owners]);
+
+  const selectedParcel = usableParcels.find((p) => p.id === selectedParcelId) ?? usableParcels[0];
+  const parsedRoadPreview = roadAreaSqm.trim() === "" ? 0 : Number(roadAreaSqm);
+  const allocatableEstimateSqm = selectedParcel
+    ? Math.max(
+        0,
+        selectedParcel.area_sqm - (Number.isFinite(parsedRoadPreview) ? parsedRoadPreview : 0),
+      )
+    : null;
+
+  const targetSummaryRows = activeOwners.map((owner) => {
+    const saved = resolveOwnerTargetSqm(owner);
+    const rawDraft = (targetDrafts[owner.id] ?? "").trim();
+    const draftNum = rawDraft ? Number(rawDraft) : null;
+    const effective =
+      draftNum !== null && Number.isFinite(draftNum) && draftNum > 0 ? draftNum : null;
+    return {
+      owner,
+      saved,
+      rawDraft,
+      effective,
+      dirty:
+        (saved === null && effective !== null) ||
+        (saved !== null && effective !== null && Math.abs(saved - effective) > 0.01),
+    };
+  });
+  const missingTargetOwners = targetSummaryRows.filter((r) => r.effective === null);
+  const targetRequestedSum = targetSummaryRows.reduce((acc, r) => acc + (r.effective ?? 0), 0);
+
+  async function persistChangedOwnerTargets(): Promise<boolean> {
+    const invalidRow = targetSummaryRows.find(
+      (r) => r.rawDraft.length > 0 && r.effective === null,
+    );
+    if (invalidRow) {
+      setError(`Target area for ${invalidRow.owner.display_name} must be greater than zero (m²).`);
+      return false;
+    }
+    const dirtyRows = targetSummaryRows.filter((r) => r.dirty && r.effective !== null);
+    if (dirtyRows.length === 0) return true;
+    setSavingTargets(true);
+    try {
+      for (const row of dirtyRows) {
+        await updateOwner(token, row.owner.id, {
+          preferred_plot_area_sqm: row.effective,
+        });
+      }
+      await onRefresh();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save owner target areas.");
+      return false;
+    } finally {
+      setSavingTargets(false);
+    }
+  }
+
+  async function handleSaveTargetsOnly() {
+    setError(null);
+    setTargetNotice(null);
+    const ok = await persistChangedOwnerTargets();
+    if (ok) {
+      setTargetNotice("Owner target areas saved.");
+    }
+  }
+
   async function handleGenerate(event: FormEvent) {
     event.preventDefault();
     setError(null);
+    setTargetNotice(null);
     setInfeasibility(null);
 
     const parsedRoad = roadAreaSqm.trim() === "" ? undefined : Number(roadAreaSqm);
     if (parsedRoad !== undefined && (!Number.isFinite(parsedRoad) || parsedRoad < 0)) {
       setError("Shared road area must be 0 or greater.");
       return;
+    }
+
+    if (policy === "preserve_owner_targets" && activeOwners.length > 0) {
+      if (missingTargetOwners.length > 0) {
+        const missingList = missingTargetOwners.map((r) => r.owner.display_name).join(", ");
+        setError(
+          `Preserve owner targets policy requires a target area (m²) for every owner (missing: ${missingList}). Enter their target areas below or switch policy to 'Deduct shared area first'.`,
+        );
+        return;
+      }
+      const savedOk = await persistChangedOwnerTargets();
+      if (!savedOk) return;
     }
 
     setGenerating(true);
@@ -224,23 +342,17 @@ export function LayoutsTab({
           className="rounded-xl border border-slate-200 bg-slate-50 p-4"
         >
           <h3 className="text-sm font-semibold text-slate-900">
-            Generate Candidate Subdivision Layouts
+            {t("layouts.generateTitle")}
           </h3>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Partitions actual parcel geometry into distinct feasible alternatives and validates every
-            plot against hard rules.
-          </p>
+          <p className="mt-0.5 text-xs text-slate-600">{t("layouts.generateDesc")}</p>
 
           {usableParcels.length === 0 ? (
-            <p className="mt-3 text-xs text-amber-800">
-              Import a GeoJSON parcel boundary (or enter rectangular dimensions) under Parcels & Map
-              before generating layouts.
-            </p>
+            <p className="mt-3 text-xs text-amber-800">{t("layouts.needParcelMsg")}</p>
           ) : (
             <div className="mt-3 grid gap-3 sm:grid-cols-3">
               <div>
                 <label htmlFor="gen-parcel" className="block text-xs font-medium text-slate-700">
-                  Target parcel
+                  {t("layouts.targetParcel")}
                 </label>
                 <select
                   id="gen-parcel"
@@ -258,7 +370,7 @@ export function LayoutsTab({
 
               <div>
                 <label htmlFor="gen-mode" className="block text-xs font-medium text-slate-700">
-                  Allocation mode
+                  {t("layouts.allocMode")}
                 </label>
                 <select
                   id="gen-mode"
@@ -266,9 +378,9 @@ export function LayoutsTab({
                   onChange={(e) => setMode(e.target.value as AllocationMode)}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  {Object.entries(ALLOCATION_MODE_LABELS).map(([val, label]) => (
+                  {Object.entries(ALLOCATION_MODE_LABELS).map(([val]) => (
                     <option key={val} value={val}>
-                      {label}
+                      {getAllocationModeLabel(val as AllocationMode, t)}
                     </option>
                   ))}
                 </select>
@@ -276,7 +388,7 @@ export function LayoutsTab({
 
               <div>
                 <label htmlFor="gen-policy" className="block text-xs font-medium text-slate-700">
-                  Shared-area policy
+                  {t("layouts.sharedPolicy")}
                 </label>
                 <select
                   id="gen-policy"
@@ -284,9 +396,9 @@ export function LayoutsTab({
                   onChange={(e) => setPolicy(e.target.value as SharedAreaPolicy)}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  {Object.entries(SHARED_POLICY_LABELS).map(([val, label]) => (
+                  {Object.entries(SHARED_POLICY_LABELS).map(([val]) => (
                     <option key={val} value={val}>
-                      {label}
+                      {getSharedPolicyLabel(val as SharedAreaPolicy, t)}
                     </option>
                   ))}
                 </select>
@@ -294,7 +406,7 @@ export function LayoutsTab({
 
               <div>
                 <label htmlFor="gen-road" className="block text-xs font-medium text-slate-700">
-                  Shared road reserve (m²)
+                  {t("layouts.roadReserve")}
                 </label>
                 <input
                   id="gen-road"
@@ -309,7 +421,7 @@ export function LayoutsTab({
 
               <div>
                 <label htmlFor="gen-alts" className="block text-xs font-medium text-slate-700">
-                  Alternatives & Seed
+                  {t("layouts.altsSeed")}
                 </label>
                 <div className="mt-1 flex gap-2">
                   <input
@@ -336,11 +448,103 @@ export function LayoutsTab({
               <div className="flex items-end">
                 <button
                   type="submit"
-                  disabled={generating}
+                  disabled={generating || savingTargets}
                   className="w-full rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
                 >
-                  {generating ? "Generating polygons..." : "Generate Candidate Layouts"}
+                  {generating ? t("layouts.generatingBtn") : t("layouts.generateBtn")}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {policy === "preserve_owner_targets" && activeOwners.length > 0 && (
+            <div className="mt-4 rounded-lg border border-sky-200 bg-white p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-semibold text-slate-900">
+                    {t("layouts.targetsChecklistTitle")}
+                  </h4>
+                  <p className="text-[11px] text-slate-600">
+                    Sum of targets:{" "}
+                    <strong>
+                      {targetRequestedSum.toLocaleString("en-IN", { maximumFractionDigits: 1 })} m²
+                    </strong>
+                    {allocatableEstimateSqm !== null && (
+                      <>
+                        {" "}
+                        vs allocatable land ~
+                        <strong>
+                          {allocatableEstimateSqm.toLocaleString("en-IN", {
+                            maximumFractionDigits: 1,
+                          })}{" "}
+                          m²
+                        </strong>
+                      </>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingTargets}
+                  onClick={() => void handleSaveTargetsOnly()}
+                  className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {savingTargets ? "Saving Targets..." : "Save Owner Targets"}
+                </button>
+              </div>
+
+              {targetNotice && (
+                <p className="mt-2 rounded bg-emerald-50 px-2.5 py-1 text-emerald-800">
+                  {targetNotice}
+                </p>
+              )}
+
+              {missingTargetOwners.length > 0 && (
+                <p className="mt-2 rounded bg-amber-50 px-2.5 py-1 text-amber-900">
+                  Missing target area for:{" "}
+                  {missingTargetOwners.map((r) => r.owner.display_name).join(", ")}.
+                </p>
+              )}
+
+              {allocatableEstimateSqm !== null &&
+                targetRequestedSum > allocatableEstimateSqm + 0.5 && (
+                  <p className="mt-2 rounded bg-rose-50 px-2.5 py-1 text-rose-800">
+                    Requested target sum ({targetRequestedSum.toFixed(1)} m²) exceeds allocatable
+                    parcel area ({allocatableEstimateSqm.toFixed(1)} m²). Reduce targets or road
+                    reserve.
+                  </p>
+                )}
+
+              <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {targetSummaryRows.map(({ owner, effective }) => (
+                  <label
+                    key={owner.id}
+                    className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+                      effective === null
+                        ? "border-amber-300 bg-amber-50/40"
+                        : "border-slate-200 bg-slate-50"
+                    }`}
+                  >
+                    <span className="truncate font-medium text-slate-800">
+                      {owner.display_name}
+                    </span>
+                    <input
+                      type="number"
+                      step="any"
+                      min={1}
+                      aria-label={`Target area (m²) for ${owner.display_name}`}
+                      value={targetDrafts[owner.id] ?? ""}
+                      onChange={(e) =>
+                        setTargetDrafts((prev) => ({
+                          ...prev,
+                          [owner.id]: e.target.value,
+                        }))
+                      }
+                      placeholder="m² required"
+                      className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right text-xs"
+                    />
+                  </label>
+                ))}
               </div>
             </div>
           )}
@@ -349,7 +553,7 @@ export function LayoutsTab({
 
       {layouts.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-600">
-          No subdivision layouts generated yet. Generate candidate alternatives above.
+          {t("layouts.noLayoutsYet")}
         </div>
       ) : (
         <div className="space-y-4">
@@ -400,9 +604,7 @@ export function LayoutsTab({
                 {(detail.status === "review_required" ||
                   detail.validations.some((v) => v.status === "review_required")) && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-                    <p className="font-semibold">
-                      Surveyor / Regulatory Review Required (Step 9 Safeguard)
-                    </p>
+                    <p className="font-semibold">{t("layouts.surveyorReviewBanner")}</p>
                     <ul className="mt-1 list-disc space-y-0.5 pl-4 text-amber-900">
                       {detail.validations
                         .filter((v) => v.status === "review_required")
@@ -474,17 +676,18 @@ export function LayoutsTab({
                 />
 
                 {/* Plot allocation table */}
-                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                <div dir="ltr" className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="px-3 py-2 font-medium">Plot</th>
-                        <th className="px-3 py-2 font-medium">Owner</th>
-                        <th className="px-3 py-2 font-medium">Target Area</th>
-                        <th className="px-3 py-2 font-medium">Actual Area</th>
-                        <th className="px-3 py-2 font-medium">Frontage</th>
-                        <th className="px-3 py-2 font-medium">Access</th>
-                        <th className="px-3 py-2 font-medium">Compactness</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colPlot")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colOwner")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colTargetArea")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colActualArea")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colDiff")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colFrontage")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colAccess")}</th>
+                        <th className="px-3 py-2 font-medium">{t("layouts.colCompactness")}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -507,6 +710,21 @@ export function LayoutsTab({
                           <td className="px-3 py-2 font-medium text-slate-900">
                             {formatAreaFromSqm(p.actual_area, unitSystem)}
                           </td>
+                          <td
+                            className={`px-3 py-2 font-medium ${
+                              Math.abs(p.actual_area - p.target_area) > Math.max(1, p.target_area * 0.01)
+                                ? "text-amber-700"
+                                : "text-emerald-700"
+                            }`}
+                          >
+                            {(() => {
+                              const diffSqm = p.actual_area - p.target_area;
+                              const sign = diffSqm > 0.05 ? "+" : "";
+                              const diffPct =
+                                p.target_area > 0 ? (diffSqm / p.target_area) * 100 : 0;
+                              return `${sign}${diffSqm.toFixed(1)} m² (${sign}${diffPct.toFixed(1)}%)`;
+                            })()}
+                          </td>
                           <td className="px-3 py-2 text-slate-700">
                             {formatLengthFromMeters(p.frontage_m, unitSystem)}
                           </td>
@@ -518,7 +736,7 @@ export function LayoutsTab({
                                   : "bg-rose-50 text-rose-800"
                               }`}
                             >
-                              {p.has_road_access ? "Accessible" : "Landlocked"}
+                              {p.has_road_access ? t("layouts.accessible") : t("layouts.landlocked")}
                             </span>
                           </td>
                           <td className="px-3 py-2 text-slate-600">
@@ -549,27 +767,46 @@ export function LayoutsTab({
                         onClick={() => void handleRevalidate()}
                         className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                       >
-                        {validating ? "Validating..." : "Re-run Validation"}
+                        {validating ? "..." : t("layouts.revalidateBtn")}
                       </button>
                     )}
                   </div>
 
                   <ul className="mt-3 space-y-1.5 text-xs">
-                    {detail.validations.map((chk) => (
-                      <li
-                        key={chk.id}
-                        className={`rounded px-2.5 py-1.5 ${
-                          chk.status === "pass"
-                            ? "bg-emerald-50 text-emerald-900"
-                            : chk.status === "review_required"
-                              ? "bg-amber-50 text-amber-900"
-                              : "bg-rose-50 text-rose-900"
-                        }`}
-                      >
-                        <strong>{chk.check_type}</strong> ({chk.status} / {chk.severity}):{" "}
-                        {String(chk.details_json.message ?? "")}
-                      </li>
-                    ))}
+                    {detail.validations.map((chk) => {
+                      const issues = Array.isArray(chk.details_json.plot_issues)
+                        ? (chk.details_json.plot_issues as Array<{
+                            plot_label?: string;
+                            reason?: string;
+                          }>)
+                        : [];
+                      return (
+                        <li
+                          key={chk.id}
+                          className={`rounded px-2.5 py-1.5 ${
+                            chk.status === "pass"
+                              ? "bg-emerald-50 text-emerald-900"
+                              : chk.status === "review_required"
+                                ? "bg-amber-50 text-amber-900"
+                                : "bg-rose-50 text-rose-900"
+                          }`}
+                        >
+                          <div>
+                            <strong>{chk.check_type}</strong> ({chk.status} / {chk.severity}):{" "}
+                            {String(chk.details_json.message ?? "")}
+                          </div>
+                          {issues.length > 0 && (
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px]">
+                              {issues.map((issue, idx) => (
+                                <li key={`${chk.id}-issue-${idx}`}>
+                                  {issue.reason ?? issue.plot_label}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               </div>
@@ -583,7 +820,7 @@ export function LayoutsTab({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              AI Owner Preference Matching &amp; Trade-Off Engine
+              {t("layouts.matchingTitle")}
             </h3>
             <p className="mt-0.5 text-xs text-slate-600">
               Matches owner priorities against plot &amp; land characteristics using optimal solver
@@ -597,7 +834,7 @@ export function LayoutsTab({
               onClick={() => void handleRunPreferenceMatching(false)}
               className="rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-800 disabled:opacity-60"
             >
-              {matchingLoading ? "Matching..." : "Match Owner Preferences"}
+              {matchingLoading ? "..." : t("layouts.matchBtn")}
             </button>
             <button
               type="button"
@@ -605,7 +842,7 @@ export function LayoutsTab({
               onClick={() => void handleRunPreferenceMatching(true)}
               className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-900 hover:bg-indigo-100 disabled:opacity-60"
             >
-              Match + AI Summary
+              {t("layouts.matchAiBtn")}
             </button>
           </div>
         </div>

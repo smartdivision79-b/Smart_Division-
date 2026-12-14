@@ -420,4 +420,40 @@ describe("OwnersTab", () => {
     expect(screen.getByText(/Transparent Owner Priority Summary/i)).toBeInTheDocument();
     expect(screen.getByText(/Preferred zone: north/i)).toBeInTheDocument();
   });
+
+  it("allows inline target area editing directly on owner cards", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...SAMPLE_OWNERS[0], preferred_plot_area_sqm: 1850 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <OwnersTab
+        token="tok"
+        projectId="p1"
+        currentUserId="u1"
+        currentUserRole="project_owner"
+        unitSystem="metric"
+        owners={SAMPLE_OWNERS}
+        members={SAMPLE_MEMBERS}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    expect(screen.getByText(/Targets set: 1\/1/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit target area" }));
+
+    const targetInput = screen.getByLabelText(/Target area \(m²\) for Owner A/i);
+    fireEvent.change(targetInput, { target: { value: "1850" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save target" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PATCH");
+  });
 });

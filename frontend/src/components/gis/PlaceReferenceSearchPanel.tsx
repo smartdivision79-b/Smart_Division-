@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { searchLandReference } from "../../api/client";
 import type { GeocodedLocation, LandReferenceSearchResponse } from "../../types/api";
+import type { AppLanguage } from "../../utils/i18n";
 
 export interface PlaceReferenceValues {
   country: string;
@@ -16,7 +17,7 @@ export interface PlaceReferenceValues {
 
 interface PlaceReferenceSearchPanelProps {
   token: string;
-  language?: "en" | "te";
+  language?: AppLanguage;
   initialValues?: Partial<PlaceReferenceValues>;
   onSelectLocation: (loc: GeocodedLocation, formValues: PlaceReferenceValues) => void;
   onValuesChange?: (formValues: PlaceReferenceValues) => void;

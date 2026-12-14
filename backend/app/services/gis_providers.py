@@ -40,7 +40,10 @@ _LAST_NOMINATIM_CALL = 0.0
 _NOMINATIM_LOCK = asyncio.Lock()
 _GEOCODE_CACHE: dict[str, tuple[float, list[GeocodedLocation]]] = {}
 _GOOGLE_TILE_SESSIONS: dict[str, tuple[float, str]] = {}
+_TILE_CACHE: dict[str, tuple[float, bytes, str]] = {}
 CACHE_TTL_SECONDS = 600.0
+TILE_CACHE_TTL_SECONDS = 86400.0
+MAX_TILE_CACHE_ENTRIES = 512
 
 
 def _active_geocoder_name(cfg: Settings = settings) -> str:
@@ -129,21 +132,25 @@ def build_gis_capabilities(cfg: Settings = settings) -> GisProvidersResponse:
         limitations="Reference place labels may omit narrow rural tracks or local field names.",
     )
 
-    # Street map
+    # Street map (proxy public OSM/Topo requests so compliant User-Agent & cache headers apply)
     is_default_osm = "tile.openstreetmap.org" in cfg.osm_tile_url
     street_layer = GisLayerSpec(
         id="street",
         name="Street Map",
         category="base",
         status="available" if has_maptiler or not is_default_osm else "available_dev_tier",
-        provider_name="MapTiler Streets" if has_maptiler else "OpenStreetMap Tiles",
-        tile_url="/gis/tiles/street_maptiler/{z}/{x}/{y}" if has_maptiler else cfg.osm_tile_url,
+        provider_name="MapTiler Streets" if has_maptiler else "OpenStreetMap (Cached Proxy)",
+        tile_url=(
+            "/gis/tiles/street_maptiler/{z}/{x}/{y}"
+            if has_maptiler
+            else "/gis/tiles/street_osm/{z}/{x}/{y}"
+        ),
         attribution="© OpenStreetMap contributors" + (" © MapTiler" if has_maptiler else ""),
         max_zoom=19,
         dataset_source="OpenStreetMap",
         limitations=(
-            "Public OSM tile servers are for light dev/review use only; "
-            "set MAPTILER_API_KEY or commercial OSM_TILE_URL for production load."
+            "Proxied & cached OpenStreetMap tiles for light dev/planning use per OSM usage policy; "
+            "set MAPTILER_API_KEY or commercial OSM_TILE_URL for high production traffic."
             if is_default_osm and not has_maptiler
             else "Crowd-mapped street coverage; minor farm tracks may be absent."
         ),
@@ -169,8 +176,8 @@ def build_gis_capabilities(cfg: Settings = settings) -> GisProvidersResponse:
         name="Topographic (Contours & Drainage)",
         category="base",
         status="available_dev_tier",
-        provider_name="OpenTopoMap / Esri World Topo",
-        tile_url=cfg.opentopomap_tile_url,
+        provider_name="OpenTopoMap (Cached Proxy)",
+        tile_url="/gis/tiles/topo_osm/{z}/{x}/{y}",
         attribution="Map data: © OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)",
         max_zoom=17,
         dataset_source="OpenTopoMap SRTM Contours",
@@ -644,14 +651,36 @@ async def check_street_view_availability(
 async def fetch_proxied_tile_bytes(
     *, layer_id: str, z: int, x: int, y: int, cfg: Settings = settings
 ) -> tuple[bytes, str]:
-    """Fetch raster map tile server-side so upstream provider keys remain secret."""
+    """Fetch raster map tile server-side with caching and compliant User-Agent headers."""
     if not (0 <= z <= 22) or x < 0 or y < 0:
         raise ValueError("Invalid tile z/x/y indices.")
 
-    upstream_url: str | None = None
-    headers: dict[str, str] = {"User-Agent": cfg.geocoding_user_agent}
+    cache_key = f"{layer_id}:{z}:{x}:{y}"
+    now = time.monotonic()
+    cached_tile = _TILE_CACHE.get(cache_key)
+    if cached_tile and cached_tile[0] > now:
+        return cached_tile[1], cached_tile[2]
 
-    if layer_id in {"satellite_google", "hybrid_google"}:
+    upstream_url: str | None = None
+    fallback_url: str | None = None
+    headers: dict[str, str] = {
+        "User-Agent": cfg.geocoding_user_agent,
+        "Accept": "image/png,image/webp,image/jpeg,image/*,*/*;q=0.8",
+    }
+
+    if layer_id == "street_osm":
+        upstream_url = cfg.osm_tile_url.format(z=z, x=x, y=y)
+        fallback_url = (
+            "https://server.arcgisonline.com/ArcGIS/rest/services/"
+            f"World_Street_Map/MapServer/tile/{z}/{y}/{x}"
+        )
+    elif layer_id == "topo_osm":
+        upstream_url = cfg.opentopomap_tile_url.format(z=z, x=x, y=y)
+        fallback_url = (
+            "https://server.arcgisonline.com/ArcGIS/rest/services/"
+            f"World_Topo_Map/MapServer/tile/{z}/{y}/{x}"
+        )
+    elif layer_id in {"satellite_google", "hybrid_google"}:
         gkey = cfg.google_maps_api_key.strip()
         if not gkey:
             raise PermissionError("GOOGLE_MAPS_API_KEY is not configured.")
@@ -709,11 +738,22 @@ async def fetch_proxied_tile_bytes(
     else:
         raise ValueError(f"Unknown or non-proxied GIS layer '{layer_id}'.")
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        resp = await client.get(upstream_url, headers=headers)
-        resp.raise_for_status()
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        try:
+            resp = await client.get(upstream_url, headers=headers)
+            resp.raise_for_status()
+        except httpx.HTTPError:
+            if not fallback_url:
+                raise
+            resp = await client.get(fallback_url, headers=headers)
+            resp.raise_for_status()
         ctype = resp.headers.get("content-type", "image/png")
-        return resp.content, ctype
+        content = resp.content
+        if len(_TILE_CACHE) >= MAX_TILE_CACHE_ENTRIES:
+            oldest_key = next(iter(_TILE_CACHE))
+            _TILE_CACHE.pop(oldest_key, None)
+        _TILE_CACHE[cache_key] = (now + TILE_CACHE_TTL_SECONDS, content, ctype)
+        return content, ctype
 
 
 async def _get_google_tile_session(*, map_type: str, api_key: str) -> str:

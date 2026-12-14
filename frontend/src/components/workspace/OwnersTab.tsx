@@ -7,6 +7,7 @@ import {
   putOwnerPreferences,
   updateOwner,
 } from "../../api/client";
+import { useI18n } from "../../i18n/I18nContext";
 import type {
   Owner,
   OwnerPreferenceHistory,
@@ -120,6 +121,7 @@ export function OwnersTab({
   requirementAnalysis = null,
   onRefresh,
 }: OwnersTabProps) {
+  const { t } = useI18n();
   const canAddOwners = isTechnicalEditorRole(currentUserRole);
   const isAdmin = currentUserRole === "project_owner";
 
@@ -154,6 +156,11 @@ export function OwnersTab({
   const [historyData, setHistoryData] = useState<OwnerPreferenceHistory | null>(null);
   const [localAnalysis, setLocalAnalysis] = useState<RequirementAnalysis | null>(null);
   const [analyzingReqs, setAnalyzingReqs] = useState(false);
+
+  // Inline preferred target area editor state per owner card
+  const [editingTargetOwnerId, setEditingTargetOwnerId] = useState<string | null>(null);
+  const [targetAreaDraft, setTargetAreaDraft] = useState("");
+  const [savingTargetArea, setSavingTargetArea] = useState(false);
 
   const activeAnalysis = localAnalysis ?? requirementAnalysis;
 
@@ -457,6 +464,27 @@ export function OwnersTab({
     }
   }
 
+  async function handleSaveTargetArea(ownerId: string) {
+    setError(null);
+    const trimmed = targetAreaDraft.trim();
+    const parsed = trimmed ? Number(trimmed) : null;
+    if (parsed !== null && (!Number.isFinite(parsed) || parsed <= 0)) {
+      setError("Preferred plot target area must be greater than zero (m²).");
+      return;
+    }
+    setSavingTargetArea(true);
+    try {
+      await updateOwner(token, ownerId, { preferred_plot_area_sqm: parsed });
+      setEditingTargetOwnerId(null);
+      setTargetAreaDraft("");
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update preferred target area.");
+    } finally {
+      setSavingTargetArea(false);
+    }
+  }
+
   async function handleVerifyOwnershipRecords(owner: Owner) {
     setError(null);
     if (owner.ownership_verification_status === "records_checked") {
@@ -502,6 +530,25 @@ export function OwnersTab({
     (o) => o.ownership_verification_status !== "records_checked",
   ).length;
   const checkedOwnerCount = activeOwners.length - unverifiedOwnerCount;
+  const ownersWithTargetCount = activeOwners.filter(
+    (o) =>
+      (o.preferred_plot_area_sqm ?? 0) > 0 ||
+      o.current_preferences.some(
+        (p) =>
+          p.preference_type === "target_area_sqm" &&
+          typeof p.value_json.area_sqm === "number" &&
+          p.value_json.area_sqm > 0,
+      ),
+  ).length;
+  const totalConfiguredTargetSqm = activeOwners.reduce((acc, o) => {
+    const prefTarget = o.current_preferences.find((p) => p.preference_type === "target_area_sqm")
+      ?.value_json.area_sqm;
+    const val =
+      typeof prefTarget === "number" && prefTarget > 0
+        ? prefTarget
+        : (o.preferred_plot_area_sqm ?? 0);
+    return acc + (val > 0 ? val : 0);
+  }, 0);
   const bulkBatchShareSum = bulkOwners.reduce((acc, o) => {
     const val = o.ownershipShare.trim() ? Number(o.ownershipShare) : 0;
     return acc + (Number.isFinite(val) && val > 0 ? val : 0);
@@ -528,24 +575,30 @@ export function OwnersTab({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold">
-            Ownership Share Validation:{" "}
+            {t("owners.shareValidationTitle")}{" "}
             {activeOwners.length === 0
-              ? "No owners recorded yet"
+              ? t("owners.noOwnersYet")
               : sharesExact100
-                ? "100.0% Total Validated"
+                ? t("owners.shares100Valid")
                 : enteredShareTotal > 100.01
-                  ? `${enteredShareTotal.toFixed(1)}% (Exceeds 100%)`
+                  ? `${enteredShareTotal.toFixed(1)}% (> 100%)`
                   : unknownShareOwners.length === activeOwners.length
                     ? "Unknown / shares not entered yet"
                     : `${enteredShareTotal.toFixed(1)}% entered (${remainingShare.toFixed(1)}% unallocated)`}
           </div>
           <div className="flex flex-wrap gap-2">
             <span className="rounded-full bg-white/80 px-2 py-0.5 font-medium text-slate-800">
-              Unverified: {unverifiedOwnerCount}
+              {t("owners.unverifiedCount")} {unverifiedOwnerCount}
             </span>
             <span className="rounded-full bg-white/80 px-2 py-0.5 font-medium text-slate-800">
-              Records checked: {checkedOwnerCount}
+              {t("owners.recordsCheckedCount")} {checkedOwnerCount}
             </span>
+            {activeOwners.length > 0 && (
+              <span className="rounded-full bg-white/80 px-2 py-0.5 font-medium text-slate-800">
+                {t("owners.targetsSetLabel")} {ownersWithTargetCount}/{activeOwners.length} (
+                {totalConfiguredTargetSqm.toLocaleString("en-IN", { maximumFractionDigits: 1 })} m²)
+              </span>
+            )}
           </div>
         </div>
         {unknownShareOwners.length > 0 && (
@@ -554,10 +607,7 @@ export function OwnersTab({
             {unknownShareOwners.map((o) => o.display_name).join(", ")}.
           </p>
         )}
-        <p className="mt-1 opacity-90">
-          Safeguard: Adding an owner name keeps ownership status <strong>Unverified</strong> until
-          supporting records are checked; entered names do not prove legal ownership.
-        </p>
+        <p className="mt-1 opacity-90">{t("owners.safeguardNotice")}</p>
       </div>
 
       {error && (
@@ -574,7 +624,7 @@ export function OwnersTab({
           onSubmit={(e) => void handleAddOwner(e)}
           className="rounded-xl border border-slate-200 bg-slate-50 p-4"
         >
-          <h3 className="text-sm font-semibold text-slate-900">Add Landowner / Participant</h3>
+          <h3 className="text-sm font-semibold text-slate-900">{t("owners.addOwnerTitle")}</h3>
           <p className="mt-0.5 text-xs text-slate-500">
             Ownership share is stored separately from preferred plot area.
           </p>
@@ -899,6 +949,22 @@ export function OwnersTab({
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {canAddOwners && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTargetOwnerId(owner.id);
+                          setTargetAreaDraft(
+                            owner.preferred_plot_area_sqm !== null
+                              ? String(owner.preferred_plot_area_sqm)
+                              : "",
+                          );
+                        }}
+                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Edit target area
+                      </button>
+                    )}
                     {isAdmin && (
                       <button
                         type="button"
@@ -937,6 +1003,46 @@ export function OwnersTab({
                     )}
                   </div>
                 </div>
+
+                {editingTargetOwnerId === owner.id && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50/70 p-2.5 text-xs">
+                    <label
+                      htmlFor={`target-area-input-${owner.id}`}
+                      className="font-medium text-slate-800"
+                    >
+                      Preferred target area (m²) for {owner.display_name}:
+                    </label>
+                    <input
+                      id={`target-area-input-${owner.id}`}
+                      type="number"
+                      step="any"
+                      min={1}
+                      aria-label={`Target area (m²) for ${owner.display_name}`}
+                      value={targetAreaDraft}
+                      onChange={(e) => setTargetAreaDraft(e.target.value)}
+                      placeholder="e.g. 1350"
+                      className="w-32 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingTargetArea}
+                      onClick={() => void handleSaveTargetArea(owner.id)}
+                      className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      {savingTargetArea ? "Saving..." : "Save target"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTargetOwnerId(null);
+                        setTargetAreaDraft("");
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
 
                 {!isEditingThis ? (
                   owner.current_preferences.length === 0 ? (

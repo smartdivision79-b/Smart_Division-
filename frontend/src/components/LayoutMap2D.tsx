@@ -325,7 +325,7 @@ export function LayoutMap2D({
       </div>
 
       {svgData ? (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+        <div dir="ltr" className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
           <svg
             ref={svgRef}
             viewBox={`0 0 ${svgData.viewW} ${svgData.viewH}`}

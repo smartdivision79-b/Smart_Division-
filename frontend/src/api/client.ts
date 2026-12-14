@@ -22,6 +22,7 @@ import type {
   LandReferenceSearchResponse,
   LandRegistrationStatus,
   LandShapeType,
+  LanguageOption,
   LayoutComparison,
   LayoutConstraint,
   LayoutDetail,
@@ -52,6 +53,7 @@ import type {
   SharedAreaPolicy,
   SiteFeatureType,
   StreetViewStatusResponse,
+  SurveyVerificationStatus,
   TerrainDatasetItem,
   TokenResponse,
   UnitSystem,
@@ -135,6 +137,7 @@ export function registerUser(payload: {
   email: string;
   display_name: string;
   password: string;
+  preferred_language?: string;
 }): Promise<TokenResponse> {
   return request<TokenResponse>("/auth/register", { method: "POST", body: payload });
 }
@@ -148,6 +151,17 @@ export function loginUser(payload: {
 
 export function fetchCurrentUser(token: string): Promise<User> {
   return request<User>("/auth/me", { token });
+}
+
+export function updateUserProfile(
+  token: string,
+  payload: { preferred_language?: string; display_name?: string },
+): Promise<User> {
+  return request<User>("/auth/me", { method: "PATCH", token, body: payload });
+}
+
+export function getSupportedLanguages(): Promise<LanguageOption[]> {
+  return request<LanguageOption[]>("/auth/languages");
 }
 
 export function listProjects(
@@ -611,6 +625,24 @@ export function getParcelGeometry(
   return request<ParcelGeometryResponse>(`/parcels/${parcelId}/geometry${qs}`, { token });
 }
 
+export function submitSurveyVerification(
+  token: string,
+  parcelId: string,
+  payload: {
+    status: SurveyVerificationStatus;
+    source_authority?: string;
+    survey_date?: string;
+    evidence_document_id?: string;
+    notes?: string;
+  },
+): Promise<ParcelGeometryResponse> {
+  return request<ParcelGeometryResponse>(`/parcels/${parcelId}/survey-verification`, {
+    method: "POST",
+    token,
+    body: payload,
+  });
+}
+
 export function updateSiteFeatures(
   token: string,
   parcelId: string,
@@ -867,7 +899,7 @@ export function getAssistantHistory(
 export function postAssistantMessage(
   token: string,
   projectId: string,
-  payload: { content: string; source_layout_id?: string | null },
+  payload: { content: string; source_layout_id?: string | null; language?: string },
 ): Promise<AssistantTurnResponse> {
   return request<AssistantTurnResponse>(`/projects/${projectId}/assistant/messages`, {
     method: "POST",

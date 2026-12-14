@@ -26,6 +26,8 @@ import {
   type GeoPolygonMeasurement,
   type LatLngPoint,
 } from "../../utils/gisGeometry";
+import { useI18n } from "../../i18n/I18nContext";
+import type { AppLanguage } from "../../utils/i18n";
 import {
   convertAreaFromSqmAllUnits,
   formatAreaValueInUnit,
@@ -44,7 +46,7 @@ export type MapToolMode =
 
 interface LandRegistrationMapProps {
   token: string;
-  language?: "en" | "te";
+  language?: AppLanguage;
   areaUnit?: AreaUnit;
   initialBoundaryPoints?: LatLngPoint[];
   initialFeatures?: DraftLandFeature[];
@@ -83,14 +85,15 @@ const DEFAULT_LAYERS_FALLBACK: GisLayerSpec[] = [
     category: "base",
     status: "available_dev_tier",
     provider_name: "OpenStreetMap",
-    tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    tile_url: "/gis/tiles/street_osm/{z}/{x}/{y}",
     overlay_url: null,
     wms_layers: null,
     attribution: "© OpenStreetMap contributors",
     max_zoom: 19,
-    dataset_source: "OpenStreetMap",
+    dataset_source: "OpenStreetMap (Cached Server Proxy)",
     dataset_date: null,
-    limitations: "Dev-tier OSM attribution only.",
+    limitations:
+      "Proxied via Smart Division tile cache with street fallback; visual context only.",
     is_official_legal_layer: false,
   },
   {
@@ -99,14 +102,14 @@ const DEFAULT_LAYERS_FALLBACK: GisLayerSpec[] = [
     category: "base",
     status: "available_dev_tier",
     provider_name: "OpenTopoMap",
-    tile_url: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
+    tile_url: "/gis/tiles/topo_osm/{z}/{x}/{y}",
     overlay_url: null,
     wms_layers: null,
     attribution: "© OpenTopoMap (CC-BY-SA)",
     max_zoom: 17,
-    dataset_source: "OpenTopoMap",
+    dataset_source: "OpenTopoMap (Cached Server Proxy)",
     dataset_date: null,
-    limitations: "Contours are approximate.",
+    limitations: "Proxied via server cache; contours are approximate.",
     is_official_legal_layer: false,
   },
 ];
@@ -118,18 +121,23 @@ function resolveTileUrl(rawUrl: string): string {
   return rawUrl;
 }
 
+const EMPTY_BOUNDARY_POINTS: LatLngPoint[] = [];
+const EMPTY_DRAFT_FEATURES: DraftLandFeature[] = [];
+
 export function LandRegistrationMap({
   token,
   language = "en",
   areaUnit = "acre",
-  initialBoundaryPoints = [],
-  initialFeatures = [],
+  initialBoundaryPoints = EMPTY_BOUNDARY_POINTS,
+  initialFeatures = EMPTY_DRAFT_FEATURES,
   focusLocation = null,
   onBoundaryChange,
   onFeaturesChange,
   onLocationSuggested,
 }: LandRegistrationMapProps) {
-  const isTe = language === "te";
+  const { language: contextLanguage, t } = useI18n();
+  const activeLanguage = language || contextLanguage;
+  const isTe = activeLanguage === "te";
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mapElRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -169,6 +177,9 @@ export function LandRegistrationMap({
   const [searchResults, setSearchResults] = useState<GeocodedLocation[]>([]);
   const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
+  const [tilesLoading, setTilesLoading] = useState(false);
+  const [tileLoadError, setTileLoadError] = useState<string | null>(null);
+  const [tileRetryNonce, setTileRetryNonce] = useState(0);
   const [cursorCoords, setCursorCoords] = useState<LatLngPoint | null>(null);
   const [streetViewStatus, setStreetViewStatus] = useState<StreetViewStatusResponse | null>(null);
   const [streetViewBlobUrl, setStreetViewBlobUrl] = useState<string | null>(null);
@@ -235,6 +246,7 @@ export function LandRegistrationMap({
   useEffect(() => {
     const el = mapElRef.current;
     if (!el || mapRef.current) return;
+    let resizeObserver: ResizeObserver | null = null;
 
     try {
       const startCenter: [number, number] =
@@ -263,6 +275,13 @@ export function LandRegistrationMap({
         const bounds = L.latLngBounds(initialBoundaryPoints.map((p) => [p.lat, p.lng]));
         map.fitBounds(bounds, { padding: [36, 36], maxZoom: 18 });
       }
+
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          mapRef.current?.invalidateSize({ animate: false });
+        });
+        resizeObserver.observe(el);
+      }
     } catch {
       setMapNotice(
         isTe
@@ -272,6 +291,7 @@ export function LandRegistrationMap({
     }
 
     return () => {
+      resizeObserver?.disconnect();
       mapRef.current?.remove();
       mapRef.current = null;
       baseLayerGroupRef.current = null;
@@ -309,31 +329,70 @@ export function LandRegistrationMap({
     if (!baseGroup || !overlayGroup) return;
 
     baseGroup.clearLayers();
+    setTileLoadError(null);
+    let tileErrors = 0;
+
+    const attachTileListeners = (tileLayer: L.TileLayer, layerName: string) => {
+      tileLayer.on("loading", () => {
+        setTilesLoading(true);
+      });
+      tileLayer.on("load", () => {
+        setTilesLoading(false);
+        if (tileErrors === 0) {
+          setTileLoadError(null);
+        }
+      });
+      tileLayer.on("tileerror", () => {
+        tileErrors += 1;
+        setTilesLoading(false);
+        setTileLoadError(
+          isTe
+            ? `${layerName} టైల్స్ లోడ్ కాలేదు. మళ్ళీ ప్రయత్నించండి లేదా Satellite లేయర్‌కు మారండి.`
+            : `${layerName} map tiles failed to load (${tileErrors} tile error${
+                tileErrors === 1 ? "" : "s"
+              }). Your boundary points are preserved — retry tiles or switch base layer.`,
+        );
+      });
+      return tileLayer;
+    };
+
+    const withRetry = (url: string) =>
+      tileRetryNonce > 0 ? `${url}${url.includes("?") ? "&" : "?"}retry=${tileRetryNonce}` : url;
+
     if (activeBaseSpec?.tile_url) {
-      L.tileLayer(resolveTileUrl(activeBaseSpec.tile_url), {
-        attribution: activeBaseSpec.attribution,
-        maxZoom: activeBaseSpec.max_zoom || 19,
-      }).addTo(baseGroup);
+      attachTileListeners(
+        L.tileLayer(withRetry(resolveTileUrl(activeBaseSpec.tile_url)), {
+          attribution: activeBaseSpec.attribution,
+          maxZoom: activeBaseSpec.max_zoom || 19,
+        }),
+        activeBaseSpec.name,
+      ).addTo(baseGroup);
     }
     if (activeBaseSpec?.overlay_url) {
-      L.tileLayer(resolveTileUrl(activeBaseSpec.overlay_url), {
-        attribution: activeBaseSpec.attribution,
-        maxZoom: activeBaseSpec.max_zoom || 19,
-      }).addTo(baseGroup);
+      attachTileListeners(
+        L.tileLayer(withRetry(resolveTileUrl(activeBaseSpec.overlay_url)), {
+          attribution: activeBaseSpec.attribution,
+          maxZoom: activeBaseSpec.max_zoom || 19,
+        }),
+        `${activeBaseSpec.name} labels`,
+      ).addTo(baseGroup);
     }
 
     overlayGroup.clearLayers();
     for (const ovId of activeOverlayIds) {
       const spec = overlayLayers.find((o) => o.id === ovId);
       if (spec?.tile_url && spec.status !== "requires_authorized_dataset") {
-        L.tileLayer(resolveTileUrl(spec.tile_url), {
-          attribution: spec.attribution,
-          maxZoom: spec.max_zoom || 18,
-          opacity: 0.72,
-        }).addTo(overlayGroup);
+        attachTileListeners(
+          L.tileLayer(withRetry(resolveTileUrl(spec.tile_url)), {
+            attribution: spec.attribution,
+            maxZoom: spec.max_zoom || 18,
+            opacity: 0.72,
+          }),
+          spec.name,
+        ).addTo(overlayGroup);
       }
     }
-  }, [activeBaseSpec, activeOverlayIds, overlayLayers]);
+  }, [activeBaseSpec, activeOverlayIds, overlayLayers, tileRetryNonce, isTe]);
 
   // Handle map click according to active toolMode
   useEffect(() => {
@@ -812,13 +871,44 @@ export function LandRegistrationMap({
         </div>
       )}
 
+      {tileLoadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          <span>{tileLoadError}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTileLoadError(null);
+                setTileRetryNonce((n) => n + 1);
+              }}
+              className="rounded border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              {t("map.retryTilesBtn")}
+            </button>
+            {activeBaseLayerId !== "satellite" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTileLoadError(null);
+                  setActiveBaseLayerId("satellite");
+                }}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100"
+              >
+                {t("map.switchSatelliteBtn")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Modular Base & Overlay Layer Panel */}
       {showLayerPanel && (
         <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
           <div>
-            <p className="font-semibold text-slate-800">
-              {isTe ? "బేస్ మ్యాప్ లేయర్" : "Base Map Layers (Switching preserves boundary)"}
-            </p>
+            <p className="font-semibold text-slate-800">{t("map.baseLayersTitle")}</p>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {baseLayers.map((ly) => (
                 <button
@@ -1018,7 +1108,10 @@ export function LandRegistrationMap({
       )}
 
       {/* Interactive Map Canvas + Overlays (Zoom +/-, North Compass, Live Coords) */}
-      <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+      <div
+        dir="ltr"
+        className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+      >
         <div ref={mapElRef} className="h-[400px] w-full sm:h-[460px]" />
 
         <div className="pointer-events-auto absolute right-3 top-3 z-[400] flex flex-col gap-1">
@@ -1045,6 +1138,15 @@ export function LandRegistrationMap({
             −
           </button>
         </div>
+
+        {tilesLoading && (
+          <div
+            role="status"
+            className="pointer-events-none absolute left-3 top-3 z-[400] rounded bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs"
+          >
+            {t("map.loadingTiles")}
+          </div>
+        )}
 
         {cursorCoords && (
           <div className="pointer-events-none absolute bottom-2 right-3 z-[400] rounded bg-white/90 px-2 py-0.5 font-mono text-[11px] text-slate-800 shadow-xs">
@@ -1104,9 +1206,7 @@ export function LandRegistrationMap({
       <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-semibold text-slate-900">
-            {isTe
-              ? "లైవ్ మ్యాప్ కొలతలు (అధికారిక సర్వే కాదు)"
-              : "Map-Derived Boundary Measurements (Not an official survey)"}
+            {t("map.mapMeasurementsTitle")}
           </span>
           <span className="text-slate-600">{boundaryPoints.length} corner point(s)</span>
         </div>
@@ -1122,23 +1222,31 @@ export function LandRegistrationMap({
           </p>
         ) : (
           <div className="mt-2 space-y-2">
-            <div className="grid gap-2 sm:grid-cols-4">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
               <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
-                <div className="text-[11px] text-slate-500">Selected Unit ({areaUnit})</div>
+                <div className="text-[11px] text-slate-500">Square Metres / Hectares</div>
                 <div className="font-semibold text-slate-900">
-                  {formatAreaValueInUnit(measurement.areaSqm, areaUnit)}
+                  {unitConv.m2.toLocaleString("en-IN", { maximumFractionDigits: 2 })} m² (
+                  {unitConv.hectare.toFixed(4)} ha)
+                </div>
+              </div>
+              <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
+                <div className="text-[11px] text-slate-500">Square Feet / Sq Yards</div>
+                <div className="font-semibold text-slate-900">
+                  {unitConv.sqft.toLocaleString("en-US", { maximumFractionDigits: 1 })} sq ft /{" "}
+                  {unitConv.sqyd.toFixed(0)} sq yd
                 </div>
               </div>
               <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
                 <div className="text-[11px] text-slate-500">Acres / Cents</div>
                 <div className="font-semibold text-slate-900">
-                  {unitConv.acre.toFixed(3)} ac ({unitConv.cent.toFixed(1)} cents)
+                  {unitConv.acre.toFixed(4)} ac ({unitConv.cent.toFixed(2)} cents)
                 </div>
               </div>
               <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">
-                <div className="text-[11px] text-slate-500">Square Metres / Sq Yd</div>
+                <div className="text-[11px] text-slate-500">Selected Unit ({areaUnit})</div>
                 <div className="font-semibold text-slate-900">
-                  {unitConv.m2.toFixed(1)} m² / {unitConv.sqyd.toFixed(0)} sq yd
+                  {formatAreaValueInUnit(measurement.areaSqm, areaUnit)}
                 </div>
               </div>
               <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5">

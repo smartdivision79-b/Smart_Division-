@@ -455,3 +455,126 @@ def test_assistant_openai_http_error_falls_back_gracefully(client: TestClient, m
     assert assistant_msg["tool_trace"]["ai_provider"] == "openai_fallback_deterministic"
     assert assistant_msg["tool_trace"]["llm_fallback_reason"] == "HTTP 429"
     assert "sk-test-fake-key-for-unit-test" not in json.dumps(data)
+
+
+def test_assistant_missing_info_ownership_shares_and_planning_survey_checks(
+    client: TestClient,
+) -> None:
+    """Verify AI explain mode summarizes shares, missing info checklist & survey status safely."""
+    ctx = _setup_project_with_layouts(client)
+    pid = ctx["project_id"]
+
+    resp = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Check missing project info & survey status"},
+    )
+    assert resp.status_code == 201, resp.text
+    content = resp.json()["assistant_message"]["content"]
+    assert "recorded shares total" in content.lower()
+    assert "under_review" in content
+    assert "missing project info checklist" in content.lower()
+    assert "planning survey checks" in content.lower()
+    assert "not legal title ownership" in content.lower()
+
+
+def test_assistant_multilingual_per_account_preferences_and_rtl_preservation(
+    client: TestClient, monkeypatch
+) -> None:
+    """Owners with distinct preferred languages receive grounded replies safely."""
+    ctx = _setup_project_with_layouts(client)
+    pid = ctx["project_id"]
+
+    # Owner A (admin) sets Telugu, Owner B (viewer) sets Hindi
+    assert (
+        client.patch(
+            "/auth/me", headers=ctx["admin_headers"], json={"preferred_language": "te"}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            "/auth/me", headers=ctx["viewer_headers"], json={"preferred_language": "hi"}
+        ).status_code
+        == 200
+    )
+
+    resp_te = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Explain current project status"},
+    )
+    assert resp_te.status_code == 201, resp_te.text
+    msg_te = resp_te.json()["assistant_message"]
+    assert msg_te["tool_trace"]["response_language"] == "te"
+    assert "తెలుగు" in msg_te["content"]
+    assert "6,000.0 m²" in msg_te["content"]
+
+    resp_hi = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["viewer_headers"],
+        json={"content": "क्यों?"},
+    )
+    assert resp_hi.status_code == 201, resp_hi.text
+    msg_hi = resp_hi.json()["assistant_message"]
+    assert msg_hi["intent"] == "why_explain"
+    assert msg_hi["tool_trace"]["response_language"] == "hi"
+    assert "हिन्दी" in msg_hi["content"]
+
+    # Explicit Arabic / Urdu RTL requests work & preserve measurements
+    for code, native_tok in [("ar", "العربية"), ("ur", "اردو")]:
+        rtl = client.post(
+            f"/projects/{pid}/assistant/messages",
+            headers=ctx["admin_headers"],
+            json={"content": "Project status", "language": code},
+        )
+        assert rtl.status_code == 201
+        rtl_msg = rtl.json()["assistant_message"]
+        assert rtl_msg["tool_trace"]["response_language"] == code
+        assert native_tok in rtl_msg["content"]
+        assert "6,000.0 m²" in rtl_msg["content"]
+
+    # Multilingual road move prompt routes cleanly to edit proposal
+    es_edit = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "Mover camino al norte", "language": "es"},
+    )
+    assert es_edit.status_code == 201
+    assert es_edit.json()["assistant_message"]["intent"] == "edit_request"
+    req_change = es_edit.json()["pending_action"]["payload_json"]["requested_change"]
+    assert req_change["move_road_side"] == "north"
+
+    # OpenAI integration carries TARGET_RESPONSE_LANGUAGE in grounding prompt
+    monkeypatch.setattr(settings, "ai_provider", "openai")
+    monkeypatch.setattr(settings, "ai_model", "gpt-4o-mini")
+    monkeypatch.setattr(settings, "ai_base_url", "https://api.openai.com/v1")
+    monkeypatch.setattr(settings, "ai_api_key", "sk-test-fake-key-for-unit-test")
+
+    captured: list[dict] = []
+    orig_post = httpx.Client.post
+
+    def fake_post(self, url, *args, **kwargs):
+        if "api.openai.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        captured.append(kwargs.get("json", {}))
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", str(url)),
+            json={
+                "model": "gpt-4o-mini",
+                "choices": [{"message": {"content": "ప్రాజెక్ట్ 6,000.0 m² సిద్ధంగా ఉంది."}}],
+                "usage": {"total_tokens": 90},
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    ai_te = client.post(
+        f"/projects/{pid}/assistant/messages",
+        headers=ctx["admin_headers"],
+        json={"content": "స్థితి వివరించండి"},
+    )
+    assert ai_te.status_code == 201
+    assert "TARGET_RESPONSE_LANGUAGE: Telugu (తెలుగు) [te]" in json.dumps(
+        captured[0], ensure_ascii=False
+    )

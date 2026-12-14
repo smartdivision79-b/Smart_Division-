@@ -4,6 +4,7 @@ import {
   promoteRuleToConstraint,
   uploadRuleSource,
 } from "../../api/client";
+import { useI18n } from "../../i18n/I18nContext";
 import type { ProjectRole, RulesOverviewResponse } from "../../types/api";
 import { isTechnicalEditorRole } from "../../utils/units";
 
@@ -39,6 +40,7 @@ export function PlanningRulesTab({
   currentUserRole,
   onRefresh,
 }: PlanningRulesTabProps) {
+  const { t } = useI18n();
   const canEdit = isTechnicalEditorRole(currentUserRole);
 
   const [overview, setOverview] = useState<RulesOverviewResponse | null>(null);
@@ -136,7 +138,7 @@ export function PlanningRulesTab({
           className="space-y-3 rounded-xl border border-slate-200 bg-white p-4"
         >
           <h3 className="text-sm font-semibold text-slate-900">
-            Add Jurisdiction Regulation Source
+            {t("workspaceModules.rulesTitle")}
           </h3>
           <div className="grid gap-2.5 sm:grid-cols-2">
             <div>

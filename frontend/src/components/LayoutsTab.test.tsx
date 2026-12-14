@@ -348,4 +348,112 @@ describe("LayoutsTab and LayoutMap2D", () => {
       screen.getAllByText(/qualified surveyor must verify dimensions/i).length,
     ).toBeGreaterThanOrEqual(2);
   });
+
+  it("validates missing owner targets inline under preserve_owner_targets and saves edits", async () => {
+    const ownersList = [
+      {
+        id: "o1",
+        project_id: "proj-1",
+        user_id: "u1",
+        display_name: "Owner A",
+        contact_reference: null,
+        ownership_share: 50,
+        preferred_plot_area_sqm: 2500,
+        ownership_verification_status: "unverified" as const,
+        supporting_record_reference: null,
+        status: "active",
+        created_at: "2026-12-11T00:00:00Z",
+        updated_at: "2026-12-11T00:00:00Z",
+        current_preferences: [],
+      },
+      {
+        id: "o2",
+        project_id: "proj-1",
+        user_id: "u2",
+        display_name: "Owner B",
+        contact_reference: null,
+        ownership_share: 50,
+        preferred_plot_area_sqm: null,
+        ownership_verification_status: "unverified" as const,
+        supporting_record_reference: null,
+        status: "active",
+        created_at: "2026-12-11T00:00:00Z",
+        updated_at: "2026-12-11T00:00:00Z",
+        current_preferences: [],
+      },
+    ];
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/revisions") || url.includes("/documents")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/owners/o2") && init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({ ...ownersList[1], preferred_plot_area_sqm: 2400 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/layouts/generate") && init?.method === "POST") {
+        return new Response(JSON.stringify([SAMPLE_DETAIL]), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify(SAMPLE_DETAIL), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(
+      <LayoutsTab
+        token="tok"
+        projectId="proj-1"
+        currentUserRole="project_owner"
+        unitSystem="metric"
+        defaultMode="equal_area"
+        defaultPolicy="preserve_owner_targets"
+        parcels={[SAMPLE_PARCEL]}
+        owners={ownersList}
+        layouts={[SAMPLE_SUMMARY]}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText(/Missing target area for: Owner B/i)).toBeInTheDocument(),
+    );
+    // Diff column renders on plot table
+    expect(screen.getByText(/0\.0 m² \(0\.0%\)/i)).toBeInTheDocument();
+
+    // Submitting without filling Owner B's target prevents surprised backend failure
+    fireEvent.click(screen.getByRole("button", { name: /Generate Candidate Layouts/i }));
+    expect(
+      await screen.findByText(/requires a target area \(m²\) for every owner \(missing: Owner B\)/i),
+    ).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes("/layouts/generate")),
+    ).toBe(false);
+
+    // Fill Owner B's target inline and submit -> saves Owner B via PATCH, then generates layout!
+    fireEvent.change(screen.getByLabelText(/Target area \(m²\) for Owner B/i), {
+      target: { value: "2400" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Generate Candidate Layouts/i }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u]) => String(u).includes("/layouts/generate")),
+      ).toBe(true),
+    );
+    expect(
+      fetchMock.mock.calls.some(
+        ([u, init]) => String(u).includes("/owners/o2") && init?.method === "PATCH",
+      ),
+    ).toBe(true);
+  });
 });

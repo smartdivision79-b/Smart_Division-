@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { previewManualShape } from "../../api/client";
 import type { AreaUnit, LandShapeType, ManualShapePreviewResponse } from "../../types/api";
+import type { AppLanguage } from "../../utils/i18n";
 import { formatAreaValueInUnit } from "../../utils/units";
 
 export interface ManualShapeCalculatedData {
@@ -13,7 +14,7 @@ export interface ManualShapeCalculatedData {
 interface ManualShapeInputPanelProps {
   token: string;
   projectId: string;
-  language?: "en" | "te";
+  language?: AppLanguage;
   defaultAreaUnit?: AreaUnit;
   onCalculated: (data: ManualShapeCalculatedData) => void;
   onSwitchToMap?: () => void;

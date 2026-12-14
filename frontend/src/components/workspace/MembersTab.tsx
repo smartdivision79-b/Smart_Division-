@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { inviteMember, updateMember } from "../../api/client";
+import { useI18n } from "../../i18n/I18nContext";
 import type { InvitationStatus, ProjectMember, ProjectRole } from "../../types/api";
-import { ROLE_LABELS } from "../../utils/units";
+import { getRoleLabel, ROLE_LABELS } from "../../utils/units";
 
 interface MembersTabProps {
   token: string;
@@ -20,6 +21,7 @@ export function MembersTab({
   members,
   onRefresh,
 }: MembersTabProps) {
+  const { t } = useI18n();
   const isOwner = currentUserRole === "project_owner";
 
   const [email, setEmail] = useState("");
@@ -83,7 +85,7 @@ export function MembersTab({
           className="rounded-xl border border-slate-200 bg-slate-50 p-4"
         >
           <h3 className="text-sm font-semibold text-slate-900">
-            Add Registered Participant & Approver Rule
+            {t("workspaceModules.membersTitle")}
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
             Participants do not pay for subscriptions. Only users marked as required approvers
@@ -105,9 +107,9 @@ export function MembersTab({
               onChange={(e) => setRole(e.target.value as ProjectRole)}
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
             >
-              {Object.entries(ROLE_LABELS).map(([val, label]) => (
+              {Object.entries(ROLE_LABELS).map(([val]) => (
                 <option key={val} value={val}>
-                  {label}
+                  {getRoleLabel(val as ProjectRole, t)}
                 </option>
               ))}
             </select>
@@ -167,9 +169,9 @@ export function MembersTab({
                     }
                     className="rounded-md border border-slate-300 px-2 py-1 text-xs"
                   >
-                    {Object.entries(ROLE_LABELS).map(([val, label]) => (
+                    {Object.entries(ROLE_LABELS).map(([val]) => (
                       <option key={val} value={val}>
-                        {label}
+                        {getRoleLabel(val as ProjectRole, t)}
                       </option>
                     ))}
                   </select>
@@ -200,7 +202,7 @@ export function MembersTab({
               ) : (
                 <div className="flex items-center gap-2 text-xs">
                   <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
-                    {ROLE_LABELS[member.role]}
+                    {getRoleLabel(member.role, t)}
                   </span>
                   {member.is_required_approver && (
                     <span className="rounded bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800">

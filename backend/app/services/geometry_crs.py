@@ -318,7 +318,10 @@ def process_parcel_geojson(
     if not combined.is_valid:
         raise GeometryValidationError(f"Parcel boundary is invalid: {explain_validity(combined)}")
 
-    declared_crs = crs_override or _extract_geojson_crs_hint(raw_geojson) or WGS84_CRS
+    cleaned_override = crs_override.strip() if isinstance(crs_override, str) else ""
+    if cleaned_override.upper() == "AUTO":
+        cleaned_override = ""
+    declared_crs = cleaned_override or _extract_geojson_crs_hint(raw_geojson) or WGS84_CRS
     source_crs, projected_crs, proj_geom, wgs_feature, checks = _resolve_projection(
         combined, declared_crs
     )

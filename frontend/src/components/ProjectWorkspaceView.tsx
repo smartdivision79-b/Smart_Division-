@@ -27,7 +27,6 @@ import type {
 import {
   ALLOCATION_MODE_LABELS,
   formatAreaFromSqm,
-  ROLE_LABELS,
   SHARED_POLICY_LABELS,
 } from "../utils/units";
 import { AssistantPanel } from "./AssistantPanel";
@@ -41,7 +40,13 @@ import { MembersTab } from "./workspace/MembersTab";
 import { OwnersTab } from "./workspace/OwnersTab";
 import { ParcelsTab } from "./workspace/ParcelsTab";
 import { PlanningRulesTab } from "./workspace/PlanningRulesTab";
-import type { AppLanguage } from "../utils/i18n";
+import { useI18n } from "../i18n/I18nContext";
+import type { AppLanguage } from "../i18n/languages";
+import {
+  getAllocationModeLabel,
+  getRoleLabel,
+  getSharedPolicyLabel,
+} from "../utils/units";
 
 interface ProjectWorkspaceViewProps {
   token: string;
@@ -82,6 +87,8 @@ export function ProjectWorkspaceView({
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const { language: contextLanguage, t } = useI18n();
+  const activeLanguage = language ?? contextLanguage;
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("parcels");
   const [assistantOpen, setAssistantOpen] = useState(false);
 
@@ -144,7 +151,7 @@ export function ProjectWorkspaceView({
         allocation_mode: editMode,
         shared_area_policy: editPolicy,
       });
-      setSaveNotice("Project settings saved.");
+      setSaveNotice(t("workspace.savedNotice"));
       await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update project.");
@@ -156,7 +163,7 @@ export function ProjectWorkspaceView({
   if (loading) {
     return (
       <div className="mx-auto max-w-7xl px-6 py-10 text-center text-sm text-slate-600">
-        Loading workspace...
+        {t("workspace.loadingWorkspace")}
       </div>
     );
   }
@@ -165,14 +172,14 @@ export function ProjectWorkspaceView({
     return (
       <div className="mx-auto max-w-4xl space-y-4 px-6 py-10">
         <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-          {error ?? "Project could not be loaded."}
+          {error ?? t("workspace.loadErrorTitle")}
         </div>
         <button
           type="button"
           onClick={onBack}
           className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700"
         >
-          Back to Projects
+          {t("workspace.backBtn")}
         </button>
       </div>
     );
@@ -199,7 +206,7 @@ export function ProjectWorkspaceView({
             onClick={onBack}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            ← Projects
+            {t("workspace.backToDashboard")}
           </button>
           <div>
             <div className="flex items-center gap-2.5">
@@ -207,14 +214,14 @@ export function ProjectWorkspaceView({
               <StatusBadge status={project.status} />
             </div>
             <p className="text-xs text-slate-500">
-              {project.location || "Location unspecified"} • Your role:{" "}
-              {ROLE_LABELS[project.current_user_role]}
+              {project.location || t("dashboard.locationUnset")} • {t("workspace.rolePrefix")}{" "}
+              {getRoleLabel(project.current_user_role, t)}
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900">
-            Smart Division Complete (Phases 1–8) — Planning Platform Ready
+            Smart Division (22 Languages · Phase 1–8)
           </div>
           <button
             type="button"
@@ -225,7 +232,7 @@ export function ProjectWorkspaceView({
                 : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
             }`}
           >
-            {assistantOpen ? "Hide AI Assistant" : "AI Assistant"}
+            {assistantOpen ? t("workspace.hideAssistant") : t("workspace.openAssistant")}
           </button>
         </div>
       </div>
@@ -243,7 +250,7 @@ export function ProjectWorkspaceView({
         {/* Left column: Project controls & module rollout */}
         <aside className="space-y-4 lg:col-span-3">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <h3 className="text-sm font-semibold text-slate-900">Project Policy & Settings</h3>
+            <h3 className="text-sm font-semibold text-slate-900">{t("workspace.overviewTitle")}</h3>
             {saveNotice && (
               <p className="mt-2 rounded bg-emerald-50 px-2 py-1 text-xs text-emerald-800">
                 {saveNotice}
@@ -274,16 +281,16 @@ export function ProjectWorkspaceView({
                     onChange={(e) => setEditStatus(e.target.value as ProjectStatus)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                   >
-                    <option value="draft">Draft</option>
-                    <option value="collecting_requirements">Collecting requirements</option>
-                    <option value="under_review">Under review</option>
-                    <option value="changes_requested">Changes requested</option>
-                    <option value="archived">Archived</option>
+                    <option value="draft">{t("enums.projectStatus.draft")}</option>
+                    <option value="collecting_requirements">{t("enums.projectStatus.collecting_requirements")}</option>
+                    <option value="under_review">{t("enums.projectStatus.under_review")}</option>
+                    <option value="changes_requested">{t("enums.projectStatus.changes_requested")}</option>
+                    <option value="archived">{t("enums.projectStatus.archived")}</option>
                   </select>
                 </div>
                 <div>
                   <label htmlFor="ws-mode" className="block text-xs font-medium text-slate-700">
-                    Allocation mode
+                    {t("workspace.allocationField")}
                   </label>
                   <select
                     id="ws-mode"
@@ -291,16 +298,16 @@ export function ProjectWorkspaceView({
                     onChange={(e) => setEditMode(e.target.value as AllocationMode)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                   >
-                    {Object.entries(ALLOCATION_MODE_LABELS).map(([val, label]) => (
+                    {Object.entries(ALLOCATION_MODE_LABELS).map(([val]) => (
                       <option key={val} value={val}>
-                        {label}
+                        {getAllocationModeLabel(val as AllocationMode, t)}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
                   <label htmlFor="ws-policy" className="block text-xs font-medium text-slate-700">
-                    Shared-area policy
+                    {t("workspace.sharedPolicyField")}
                   </label>
                   <select
                     id="ws-policy"
@@ -308,9 +315,9 @@ export function ProjectWorkspaceView({
                     onChange={(e) => setEditPolicy(e.target.value as SharedAreaPolicy)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                   >
-                    {Object.entries(SHARED_POLICY_LABELS).map(([val, label]) => (
+                    {Object.entries(SHARED_POLICY_LABELS).map(([val]) => (
                       <option key={val} value={val}>
-                        {label}
+                        {getSharedPolicyLabel(val as SharedAreaPolicy, t)}
                       </option>
                     ))}
                   </select>
@@ -320,21 +327,21 @@ export function ProjectWorkspaceView({
                   disabled={savingProject}
                   className="w-full rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
                 >
-                  {savingProject ? "Saving..." : "Save Settings"}
+                  {savingProject ? t("workspace.savingSettingsBtn") : t("workspace.saveSettingsBtn")}
                 </button>
               </form>
             ) : (
               <dl className="mt-3 space-y-2 text-xs">
                 <div>
-                  <dt className="text-slate-500">Allocation mode</dt>
+                  <dt className="text-slate-500">{t("workspace.allocationField")}</dt>
                   <dd className="font-medium text-slate-800">
-                    {ALLOCATION_MODE_LABELS[project.allocation_mode]}
+                    {getAllocationModeLabel(project.allocation_mode, t)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">Shared-area policy</dt>
+                  <dt className="text-slate-500">{t("workspace.sharedPolicyField")}</dt>
                   <dd className="font-medium text-slate-800">
-                    {SHARED_POLICY_LABELS[project.shared_area_policy]}
+                    {getSharedPolicyLabel(project.shared_area_policy, t)}
                   </dd>
                 </div>
               </dl>
@@ -397,15 +404,15 @@ export function ProjectWorkspaceView({
           <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
             {(
               [
-                ["parcels", `Parcels & Map (${parcels.length})`],
-                ["layouts", `Subdivision Layouts (${layouts.length})`],
-                ["concepts", "3D Twin & Concepts"],
-                ["rules", "Planning Rules"],
-                ["compare", "Compare & Vote"],
-                ["owners", `Owners & Preferences (${owners.length})`],
-                ["members", `Participants (${members.length})`],
-                ["constraints", `Constraints (${constraints.length})`],
-                ["audit", `Audit Log (${auditEvents.length})`],
+                ["parcels", t("workspace.tabParcels", { count: parcels.length })],
+                ["layouts", t("workspace.tabLayouts", { count: layouts.length })],
+                ["concepts", t("workspace.tabConcepts")],
+                ["rules", t("workspace.tabRules")],
+                ["compare", t("workspace.tabCompare")],
+                ["owners", t("workspace.tabOwners", { count: owners.length })],
+                ["members", t("workspace.tabMembers", { count: members.length })],
+                ["constraints", t("workspace.tabConstraints", { count: constraints.length })],
+                ["audit", t("workspace.tabAudit", { count: auditEvents.length })],
               ] as const
             ).map(([tabKey, label]) => (
               <button
@@ -465,6 +472,7 @@ export function ProjectWorkspaceView({
               defaultMode={project.allocation_mode}
               defaultPolicy={project.shared_area_policy}
               parcels={parcels}
+              owners={owners}
               layouts={layouts}
               onRefresh={loadWorkspace}
             />
@@ -476,7 +484,7 @@ export function ProjectWorkspaceView({
               projectId={project.id}
               currentUserRole={project.current_user_role}
               unitSystem={unitSystem}
-              language={language}
+              language={activeLanguage}
               parcels={parcels}
               onRefresh={loadWorkspace}
             />
@@ -589,8 +597,7 @@ export function ProjectWorkspaceView({
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-slate-100 p-4 text-xs text-slate-600">
-            In-app proposals and agreements are planning records only. Qualified surveyors,
-            engineers, lawyers, and authorities handle legal title and statutory approvals.
+            {t("footer.disclaimer")}
           </div>
         </aside>
       </div>

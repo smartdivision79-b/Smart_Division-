@@ -195,6 +195,21 @@ def test_ownership_share_mode_and_preserve_targets_infeasibility(client: TestCli
     assert missing_shares.status_code == 422
     assert "missing_share_owners" in missing_shares.json()["detail"]
 
+    missing_targets_res = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=headers,
+        json={
+            "parcel_id": parcel_id,
+            "shared_area_policy": "preserve_owner_targets",
+            "shared_road_area_sqm": 600.0,
+        },
+    )
+    assert missing_targets_res.status_code == 422
+    mt_detail = missing_targets_res.json()["detail"]
+    assert "Preserve owner targets policy requires a target area" in mt_detail["message"]
+    assert len(mt_detail["missing_target_owners"]) == 4
+    assert len(mt_detail["owner_targets_summary"]) == 4
+
     # Assign shares 10, 20, 30, 40 -> 540, 1080, 1620, 2160 m2
     for owner, share in zip(owners, [10.0, 20.0, 30.0, 40.0], strict=True):
         client.patch(
@@ -481,3 +496,63 @@ def test_step9_preference_aware_placement_and_surveyor_review_flags(client: Test
         ring = plot["geometry_geojson"]["geometry"]["coordinates"][0]
         xs_by_owner[plot["owner_id"]] = sum(pt[0] for pt in ring) / len(ring)
     assert xs_by_owner[owner_east["id"]] > xs_by_owner[owner_west["id"]]
+
+
+def test_configurable_road_width_and_setback_validation_and_leftover_tracking(
+    client: TestClient,
+) -> None:
+    """Verify configurable road/setback rules emit plot_issues and leftover_area_sqm is tracked."""
+    parcel_poly = Polygon([(0, 0), (100, 0), (100, 60), (0, 60), (0, 0)])
+    plots = [
+        {
+            "key": "p1",
+            "owner_id": None,
+            "plot_label": "Narrow Side Plot",
+            "target_area": 5400.0,
+            "geom": Polygon([(0, 4), (100, 4), (100, 8), (0, 8), (0, 4)]),
+        }
+    ]
+    road_poly = Polygon([(0, 0), (100, 0), (100, 4), (0, 4), (0, 0)])  # 4 m road
+    summary = validate_layout_geometries(
+        parcel_geom=parcel_poly,
+        projected_crs="LOCAL:METRIC",
+        shared_area_policy=SharedAreaPolicy.DEDUCT_SHARED_FIRST,
+        plots_data=plots,
+        roads_geoms=[road_poly],
+        shared_geoms=[],
+        constraints=[
+            {
+                "type": "min_road_width_m",
+                "parameters_json": {"min_m": 6.0},
+                "enabled": True,
+                "severity": "hard",
+            },
+            {
+                "type": "side_setback_m",
+                "parameters_json": {"min_m": 1.5},
+                "enabled": True,
+                "severity": "hard",
+            },
+        ],
+        owner_preferences_by_owner={},
+    )
+    assert summary.overall_status == LayoutStatus.INVALID
+    hc = next(c for c in summary.checks if c.check_type == "hard_constraints")
+    assert hc.status == ValidationCheckStatus.FAIL
+    codes = {issue["code"] for issue in hc.details["plot_issues"]}
+    assert "min_road_width_m" in codes
+    assert "side_setback_m" in codes
+
+    # Candidate layouts also record leftover_area_sqm and support full 4 alternatives
+    headers, _ = register_and_login(client, email="all6@example.com", display_name="All Six")
+    proj_id, parcel_id, _ = _create_6000sqm_project(client, headers, crs="LOCAL:METRIC")
+    gen = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=headers,
+        json={"parcel_id": parcel_id, "shared_road_area_sqm": 600.0, "num_alternatives": 4},
+    )
+    assert gen.status_code == 201
+    cands = gen.json()
+    assert len(cands) == 4
+    assert "leftover_area_sqm" in cands[0]["parameters_json"]
+    assert cands[0]["parameters_json"]["leftover_area_sqm"] < 0.5

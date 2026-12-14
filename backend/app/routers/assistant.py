@@ -68,6 +68,7 @@ def post_assistant_message(
         current_user=current_user,
         content=payload.content,
         source_layout_id=payload.source_layout_id,
+        preferred_language=payload.language,
     )
     return AssistantTurnResponse(
         conversation_id=conversation.id,

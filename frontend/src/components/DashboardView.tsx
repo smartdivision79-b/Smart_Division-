@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { createProject, listProjects, respondToInvitation, updateProject } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
 import type {
   AllocationMode,
   AreaUnit,
@@ -12,6 +13,10 @@ import type {
 import {
   ALLOCATION_MODE_LABELS,
   formatAreaFromSqm,
+  getAllocationModeLabel,
+  getProjectStatusLabel,
+  getRoleLabel,
+  getSharedPolicyLabel,
   PROJECT_STATUS_META,
   ROLE_LABELS,
   SHARED_POLICY_LABELS,
@@ -25,6 +30,9 @@ interface DashboardViewProps {
 }
 
 export function DashboardView({ token, unitSystem, onOpenProject }: DashboardViewProps) {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +66,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
       });
       setProjects(items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load projects.");
+      setError(err instanceof Error ? err.message : tRef.current("dashboard.errLoadProjects"));
     } finally {
       setLoading(false);
     }
@@ -76,7 +84,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
     if (estAreaValue.trim() !== "") {
       parsedArea = Number(estAreaValue);
       if (!Number.isFinite(parsedArea) || parsedArea <= 0) {
-        setCreateError("Estimated area must be a positive number greater than zero.");
+        setCreateError(t("dashboard.errInvalidEstArea"));
         return;
       }
     }
@@ -101,7 +109,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
       setEstAreaValue("");
       onOpenProject(created.id);
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : "Could not create project.");
+      setCreateError(err instanceof Error ? err.message : t("dashboard.errCreateProject"));
     } finally {
       setCreating(false);
     }
@@ -114,7 +122,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
       await updateProject(token, project.id, { status: nextStatus });
       await loadProjects();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update project status.");
+      setError(err instanceof Error ? err.message : t("dashboard.errUpdateStatus"));
     }
   }
 
@@ -124,7 +132,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
       await respondToInvitation(token, projectId, decision);
       await loadProjects();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to respond to invitation.");
+      setError(err instanceof Error ? err.message : t("dashboard.errInvitation"));
     }
   }
 
@@ -132,10 +140,8 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
     <div className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-slate-900">Your Land Division Projects</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Create projects, invite co-owners and professionals, and collect structured preferences.
-          </p>
+          <h2 className="text-xl font-semibold text-slate-900">{t("dashboard.title")}</h2>
+          <p className="mt-1 text-sm text-slate-600">{t("dashboard.subtitle")}</p>
         </div>
         <button
           type="button"
@@ -145,7 +151,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
           }}
           className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
         >
-          {showCreateForm ? "Cancel" : "+ New Project"}
+          {showCreateForm ? t("dashboard.cancelBtn") : t("dashboard.newProjectBtn")}
         </button>
       </div>
 
@@ -154,7 +160,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
           aria-label="Create new project"
           className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
         >
-          <h3 className="text-base font-semibold text-slate-900">New Land-Sharing Project</h3>
+          <h3 className="text-base font-semibold text-slate-900">{t("dashboard.createHeading")}</h3>
           <p className="mt-1 text-xs text-slate-500">
             Any area entered here is an unverified planning estimate. Exact surveyed geometry is
             imported via GeoJSON in Phase 2.
@@ -172,7 +178,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
           <form onSubmit={(e) => void handleCreate(e)} className="mt-4 grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="proj-name" className="block text-sm font-medium text-slate-700">
-                Project name
+                {t("dashboard.projectNameLabel")}
               </label>
               <input
                 id="proj-name"
@@ -187,7 +193,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
             <div>
               <label htmlFor="proj-location" className="block text-sm font-medium text-slate-700">
-                Location (village / city / district)
+                {t("dashboard.locationLabel")}
               </label>
               <input
                 id="proj-location"
@@ -201,7 +207,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
             <div>
               <label htmlFor="proj-mode" className="block text-sm font-medium text-slate-700">
-                Allocation mode
+                {t("dashboard.allocationModeLabel")}
               </label>
               <select
                 id="proj-mode"
@@ -209,9 +215,9 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                 onChange={(e) => setAllocationMode(e.target.value as AllocationMode)}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               >
-                {Object.entries(ALLOCATION_MODE_LABELS).map(([val, label]) => (
+                {Object.entries(ALLOCATION_MODE_LABELS).map(([val]) => (
                   <option key={val} value={val}>
-                    {label}
+                    {getAllocationModeLabel(val as AllocationMode, t)}
                   </option>
                 ))}
               </select>
@@ -219,7 +225,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
             <div>
               <label htmlFor="proj-policy" className="block text-sm font-medium text-slate-700">
-                Shared road / facility policy
+                {t("dashboard.sharedPolicyLabel")}
               </label>
               <select
                 id="proj-policy"
@@ -227,9 +233,9 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                 onChange={(e) => setSharedPolicy(e.target.value as SharedAreaPolicy)}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               >
-                {Object.entries(SHARED_POLICY_LABELS).map(([val, label]) => (
+                {Object.entries(SHARED_POLICY_LABELS).map(([val]) => (
                   <option key={val} value={val}>
-                    {label}
+                    {getSharedPolicyLabel(val as SharedAreaPolicy, t)}
                   </option>
                 ))}
               </select>
@@ -237,7 +243,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
             <div>
               <label htmlFor="proj-est-area" className="block text-sm font-medium text-slate-700">
-                Optional unverified area estimate
+                {t("dashboard.estAreaLabel")}
               </label>
               <div className="mt-1 flex gap-2">
                 <input
@@ -265,7 +271,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
             <div>
               <label htmlFor="proj-currency" className="block text-sm font-medium text-slate-700">
-                Currency
+                {t("dashboard.currencyLabel")}
               </label>
               <input
                 id="proj-currency"
@@ -279,14 +285,14 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
             <div className="sm:col-span-2">
               <label htmlFor="proj-desc" className="block text-sm font-medium text-slate-700">
-                Summary / background notes
+                {t("dashboard.summaryNotesLabel")}
               </label>
               <textarea
                 id="proj-desc"
                 rows={2}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Context about the land, access road, or co-owners..."
+                placeholder={t("dashboard.summaryNotesPlaceholder")}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -297,7 +303,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                 disabled={creating}
                 className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
               >
-                {creating ? "Creating..." : "Create Project"}
+                {creating ? t("dashboard.creatingBtn") : t("dashboard.createBtn")}
               </button>
             </div>
           </form>
@@ -313,7 +319,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
           aria-label="Search projects by name or location"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search project name or location..."
+          placeholder={t("dashboard.searchPlaceholder")}
           className="min-w-56 flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
         />
 
@@ -323,10 +329,10 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
           onChange={(e) => setStatusFilter(e.target.value as ProjectStatus | "")}
           className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
         >
-          <option value="">All active statuses</option>
-          {Object.entries(PROJECT_STATUS_META).map(([val, meta]) => (
+          <option value="">{t("dashboard.allStatuses")}</option>
+          {Object.entries(PROJECT_STATUS_META).map(([val]) => (
             <option key={val} value={val}>
-              {meta.label}
+              {getProjectStatusLabel(val as ProjectStatus, t)}
             </option>
           ))}
         </select>
@@ -337,10 +343,10 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
           onChange={(e) => setRoleFilter(e.target.value as ProjectRole | "")}
           className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
         >
-          <option value="">All roles</option>
-          {Object.entries(ROLE_LABELS).map(([val, label]) => (
+          <option value="">{t("dashboard.allRoles")}</option>
+          {Object.entries(ROLE_LABELS).map(([val]) => (
             <option key={val} value={val}>
-              {label}
+              {getRoleLabel(val as ProjectRole, t)}
             </option>
           ))}
         </select>
@@ -351,7 +357,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
             checked={includeArchived}
             onChange={(e) => setIncludeArchived(e.target.checked)}
           />
-          Include archived
+          {t("dashboard.includeArchived")}
         </label>
       </section>
 
@@ -366,14 +372,12 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
       {loading ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
-          Loading projects...
+          {t("dashboard.loadingProjects")}
         </div>
       ) : projects.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
-          <p className="text-base font-medium text-slate-800">No projects found</p>
-          <p className="mt-1 text-sm text-slate-500">
-            Create your first land-sharing project or adjust your search filters.
-          </p>
+          <p className="text-base font-medium text-slate-800">{t("dashboard.noProjectsFound")}</p>
+          <p className="mt-1 text-sm text-slate-500">{t("dashboard.noProjectsHint")}</p>
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
@@ -387,8 +391,8 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                   <div>
                     <h3 className="text-base font-semibold text-slate-900">{project.name}</h3>
                     <p className="text-xs text-slate-500">
-                      {project.location || "Location not specified"} •{" "}
-                      {ROLE_LABELS[project.current_user_role]}
+                      {project.location || t("dashboard.locationUnset")} •{" "}
+                      {getRoleLabel(project.current_user_role, t)}
                     </p>
                   </div>
                   <StatusBadge status={project.status} />
@@ -400,15 +404,15 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
 
                 <dl className="mt-4 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-3 text-xs">
                   <div>
-                    <dt className="text-slate-500">Owners</dt>
+                    <dt className="text-slate-500">{t("dashboard.ownersLabel")}</dt>
                     <dd className="font-semibold text-slate-900">{project.owner_count}</dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Members</dt>
+                    <dt className="text-slate-500">{t("dashboard.membersLabel")}</dt>
                     <dd className="font-semibold text-slate-900">{project.member_count}</dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Est. Area (unverified)</dt>
+                    <dt className="text-slate-500">{t("dashboard.estAreaCardLabel")}</dt>
                     <dd className="font-semibold text-slate-900">
                       {formatAreaFromSqm(project.estimated_area_sqm, unitSystem)}
                     </dd>
@@ -416,7 +420,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                 </dl>
 
                 <p className="mt-3 text-xs text-slate-600">
-                  <span className="font-medium text-slate-700">Next step:</span>{" "}
+                  <span className="font-medium text-slate-700">{t("dashboard.nextStepPrefix")}</span>{" "}
                   {project.next_action}
                 </p>
               </div>
@@ -425,7 +429,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                 {project.current_user_invitation_status === "invited" ? (
                   <div className="flex w-full flex-wrap items-center justify-between gap-2">
                     <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
-                      Invitation Pending
+                      {t("dashboard.invitationPending")}
                     </span>
                     <div className="flex items-center gap-2">
                       <button
@@ -433,14 +437,14 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                         onClick={() => void handleRespondInvitation(project.id, "accept")}
                         className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
                       >
-                        Accept Invitation
+                        {t("dashboard.acceptInvitation")}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleRespondInvitation(project.id, "decline")}
                         className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                       >
-                        Decline
+                        {t("dashboard.declineInvitation")}
                       </button>
                     </div>
                   </div>
@@ -451,7 +455,7 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                       onClick={() => onOpenProject(project.id)}
                       className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
                     >
-                      Open Workspace
+                      {t("dashboard.openWorkspace")}
                     </button>
                     {project.current_user_role === "project_owner" && (
                       <button
@@ -459,7 +463,9 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                         onClick={() => void handleToggleArchive(project)}
                         className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                       >
-                        {project.status === "archived" ? "Reopen" : "Archive"}
+                        {project.status === "archived"
+                          ? t("dashboard.reopenBtn")
+                          : t("dashboard.archiveBtn")}
                       </button>
                     )}
                   </>

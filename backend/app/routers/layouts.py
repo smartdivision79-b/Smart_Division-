@@ -317,6 +317,7 @@ def execute_layout_generation(
             area_tolerance_pct=area_tolerance_pct,
             preferred_road_side=preferred_road_side,
             parcel_is_verified=parcel.is_verified_geometry,
+            parcel_survey_verification_status=parcel.survey_verification_status.value,
             parcel_validation_status=parcel_ver.validation_status.value,
         )
     except InfeasibleLayoutError as exc:
@@ -604,6 +605,9 @@ def revalidate_layout(
         owner_preferences_by_owner=prefs_by_owner,
         area_tolerance_pct=tolerance_pct,
         parcel_is_verified=bool(parcel and parcel.is_verified_geometry),
+        parcel_survey_verification_status=(
+            parcel.survey_verification_status.value if parcel else None
+        ),
         parcel_validation_status=parcel_ver.validation_status.value,
         has_unverified_owners=has_unverified_owners,
         water_body_present=water_body_present,

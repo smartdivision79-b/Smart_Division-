@@ -13,6 +13,7 @@ class AssistantMessageCreate(BaseModel):
 
     content: str = Field(min_length=1, max_length=2000)
     source_layout_id: str | None = Field(default=None, max_length=36)
+    language: str | None = Field(default=None, max_length=16)
 
     @field_validator("content")
     @classmethod

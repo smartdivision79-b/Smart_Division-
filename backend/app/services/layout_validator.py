@@ -83,6 +83,7 @@ def validate_layout_geometries(
     owner_preferences_by_owner: dict[str, list[dict[str, Any]]],
     area_tolerance_pct: float = 0.5,
     parcel_is_verified: bool = True,
+    parcel_survey_verification_status: str | None = None,
     parcel_validation_status: str | None = None,
     has_unverified_owners: bool = False,
     water_body_present: bool = False,
@@ -315,6 +316,9 @@ def validate_layout_geometries(
     road_access_required = True
     min_plot_area_req: float | None = None
     min_plot_width_req: float | None = None
+    min_road_width_req: float | None = None
+    front_setback_req: float | None = None
+    side_setback_req: float | None = None
 
     for c in constraints:
         if not c.get("enabled", True):
@@ -327,6 +331,12 @@ def validate_layout_geometries(
             min_plot_area_req = float(params["min_sqm"])
         elif ctype == "min_plot_width_m" and isinstance(params.get("min_m"), (int, float)):
             min_plot_width_req = float(params["min_m"])
+        elif ctype == "min_road_width_m" and isinstance(params.get("min_m"), (int, float)):
+            min_road_width_req = float(params["min_m"])
+        elif ctype == "front_setback_m" and isinstance(params.get("min_m"), (int, float)):
+            front_setback_req = float(params["min_m"])
+        elif ctype == "side_setback_m" and isinstance(params.get("min_m"), (int, float)):
+            side_setback_req = float(params["min_m"])
         elif ctype == "road_access_required" and isinstance(params.get("required"), bool):
             road_access_required = bool(params["required"])
 
@@ -385,6 +395,24 @@ def validate_layout_geometries(
             else ValidationCheckStatus.REVIEW_REQUIRED
         )
     )
+    access_plot_issues: list[dict[str, str]] = [
+        {
+            "plot_label": lbl,
+            "code": "landlocked",
+            "reason": "Plot has < 0.5 m frontage on any internal road or parcel boundary.",
+        }
+        for lbl in landlocked_plots
+    ] + [
+        {
+            "plot_label": str(item["plot_label"]),
+            "code": "low_frontage",
+            "reason": (
+                f"Frontage {item['frontage_m']} m is below required {item['required_m']} m."
+            ),
+        }
+        for item in low_frontage_plots
+    ]
+
     checks.append(
         ValidationCheckResult(
             check_type="road_access",
@@ -397,6 +425,7 @@ def validate_layout_geometries(
             details={
                 "landlocked_plots": landlocked_plots,
                 "low_frontage_plots": low_frontage_plots,
+                "plot_issues": access_plot_issues,
                 "min_frontage_m": min_frontage_req,
                 "access_reference": "internal_roads"
                 if not roads_union.is_empty
@@ -413,20 +442,67 @@ def validate_layout_geometries(
         )
     )
 
-    # 7. Hard constraints (project rules + owner must-have hard constraints)
+    # 7. Hard constraints (project rules, road/setback rules & owner must-have constraints)
     hard_violations: list[str] = []
+    plot_issues: list[dict[str, str]] = []
+
+    if min_road_width_req is not None:
+        for idx, rgeom in enumerate(roads_geoms):
+            if rgeom.is_empty:
+                continue
+            r_min_w, _ = compute_min_width_and_compactness(rgeom)
+            if r_min_w > 0 and r_min_w < min_road_width_req - 0.1:
+                msg = (
+                    f"road_{idx + 1} width {r_min_w:.1f} m < min required "
+                    f"{min_road_width_req:.1f} m"
+                )
+                hard_violations.append(msg)
+                plot_issues.append(
+                    {"plot_label": f"road_{idx + 1}", "code": "min_road_width_m", "reason": msg}
+                )
+
     for item in safe_plots:
         pm = plot_metrics[item["key"]]
         if min_plot_area_req is not None and pm.actual_area < min_plot_area_req - 0.1:
-            hard_violations.append(
+            reason = (
                 f"{item['plot_label']} area {pm.actual_area:.1f} m² "
                 f"< min {min_plot_area_req:.1f} m²"
             )
+            hard_violations.append(reason)
+            plot_issues.append(
+                {"plot_label": item["plot_label"], "code": "min_plot_area_sqm", "reason": reason}
+            )
         if min_plot_width_req is not None and pm.min_width_m < min_plot_width_req - 0.1:
-            hard_violations.append(
+            reason = (
                 f"{item['plot_label']} width {pm.min_width_m:.1f} m "
                 f"< min {min_plot_width_req:.1f} m"
             )
+            hard_violations.append(reason)
+            plot_issues.append(
+                {"plot_label": item["plot_label"], "code": "min_plot_width_m", "reason": reason}
+            )
+        if side_setback_req is not None and side_setback_req > 0:
+            required_min_width = side_setback_req * 2.0 + 3.0
+            if pm.min_width_m < required_min_width - 0.1:
+                reason = (
+                    f"{item['plot_label']} width {pm.min_width_m:.1f} m leaves < 3.0 m buildable "
+                    f"core after 2x {side_setback_req:.1f} m side setbacks"
+                )
+                hard_violations.append(reason)
+                plot_issues.append(
+                    {"plot_label": item["plot_label"], "code": "side_setback_m", "reason": reason}
+                )
+        if front_setback_req is not None and front_setback_req > 0:
+            envelope = item["safe_geom"].buffer(-min(front_setback_req, side_setback_req or 0.5))
+            if envelope.is_empty or envelope.area < 4.0:
+                reason = (
+                    f"{item['plot_label']} has insufficient buildable depth (< 4.0 m²) after "
+                    f"{front_setback_req:.1f} m front setback"
+                )
+                hard_violations.append(reason)
+                plot_issues.append(
+                    {"plot_label": item["plot_label"], "code": "front_setback_m", "reason": reason}
+                )
 
         owner_id = item.get("owner_id")
         if owner_id and owner_id in owner_preferences_by_owner:
@@ -467,6 +543,7 @@ def validate_layout_geometries(
             severity=ConstraintSeverity.HARD,
             details={
                 "violations": hard_violations,
+                "plot_issues": plot_issues,
                 "message": (
                     "All hard project and owner constraints passed."
                     if not hard_violations
@@ -479,10 +556,21 @@ def validate_layout_geometries(
     # 8. Step 9 Surveyor & regulatory review flags
     review_reasons: list[str] = []
     advisories: list[str] = []
-    if not parcel_is_verified or parcel_validation_status == "review_required":
+    if parcel_survey_verification_status == "rejected":
+        review_reasons.append(
+            "Submitted parcel survey verification was REJECTED by reviewer; re-upload corrected "
+            "survey documents before relying on this layout."
+        )
+    elif not parcel_is_verified or parcel_validation_status == "review_required":
         review_reasons.append(
             "Source parcel boundary is unverified/provisional; a qualified surveyor must verify "
             "dimensions and coordinates before legal division."
+        )
+    elif parcel_survey_verification_status in {"pending", "under_review"}:
+        advisories.append(
+            f"Survey document verification workflow is '{parcel_survey_verification_status}'; "
+            "survey files were imported, pending authorized surveyor sign-off "
+            "(does not certify title)."
         )
 
     narrow_or_irregular = [

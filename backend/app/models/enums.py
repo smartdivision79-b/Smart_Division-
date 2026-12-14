@@ -125,6 +125,13 @@ class ParcelSourceStatus(StrEnum):
     SKETCH_UNVERIFIED = "sketch_unverified"
 
 
+class SurveyVerificationStatus(StrEnum):
+    PENDING = "pending"
+    UNDER_REVIEW = "under_review"
+    VERIFIED = "verified"
+    REJECTED = "rejected"
+
+
 class ValidationStatus(StrEnum):
     VALID = "valid"
     INVALID = "invalid"

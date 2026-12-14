@@ -13,6 +13,7 @@ import {
   listRevisions,
   respondToChangeRequest,
 } from "../../api/client";
+import { useI18n } from "../../i18n/I18nContext";
 import type {
   ApprovalRecord,
   ChangeRequestItem,
@@ -74,6 +75,7 @@ export function CompareVoteTab({
   members,
   onRefresh,
 }: CompareVoteTabProps) {
+  const { t } = useI18n();
   const [weights, setWeights] = useState({
     w_area: 0.25,
     w_access: 0.25,
@@ -299,7 +301,7 @@ export function CompareVoteTab({
       {/* Configurable Weights */}
       <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
         <h3 className="text-sm font-semibold text-slate-900">
-          Transparent Fairness Scorecard Weights
+          {t("workspaceModules.compareTitle")}
         </h3>
         <p className="mt-0.5 text-xs text-slate-600">
           Adjust criterion weights explicitly. Hard-constraint failures are always shown

@@ -7,7 +7,12 @@ from uuid import uuid4
 from sqlalchemy import JSON, Column, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-from app.models.enums import AreaUnit, ParcelSourceStatus, ValidationStatus
+from app.models.enums import (
+    AreaUnit,
+    ParcelSourceStatus,
+    SurveyVerificationStatus,
+    ValidationStatus,
+)
 from app.models.user import utc_now
 
 
@@ -32,6 +37,9 @@ class Parcel(SQLModel, table=True):
     source_authority: str | None = Field(default=None, max_length=240)
     stated_accuracy: str | None = Field(default=None, max_length=120)
     is_verified_geometry: bool = Field(default=False)
+    survey_verification_status: SurveyVerificationStatus = Field(
+        default=SurveyVerificationStatus.PENDING, max_length=32
+    )
     active_version: int = Field(default=0)
     created_by: str = Field(foreign_key="users.id", max_length=36)
     created_at: datetime = Field(default_factory=utc_now)
@@ -183,4 +191,32 @@ class ParcelAttachment(SQLModel, table=True):
     checksum: str = Field(max_length=64)
     notes: str = Field(default="", max_length=500)
     uploaded_by: str = Field(foreign_key="users.id", max_length=36)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class SurveyVerificationRecord(SQLModel, table=True):
+    """Formal review log for parcel survey verification (document check, not legal title)."""
+
+    __tablename__ = "survey_verification_records"
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True, max_length=36)
+    parcel_id: str = Field(foreign_key="parcels.id", index=True, max_length=36)
+    project_id: str = Field(foreign_key="projects.id", index=True, max_length=36)
+    from_status: str = Field(max_length=32)
+    to_status: str = Field(max_length=32, index=True)
+    decision_by: str = Field(foreign_key="users.id", max_length=36)
+    reviewer_role: str = Field(max_length=40)
+    source_authority: str | None = Field(default=None, max_length=240)
+    survey_date: str | None = Field(default=None, max_length=40)
+    evidence_document_id: str | None = Field(
+        default=None, foreign_key="survey_documents.id", max_length=36
+    )
+    notes: str = Field(default="", max_length=1000)
+    review_scope_note: str = Field(
+        default=(
+            "Survey document verification reflects technical review of submitted files "
+            "and does NOT certify legal ownership or title."
+        ),
+        max_length=300,
+    )
     created_at: datetime = Field(default_factory=utc_now)

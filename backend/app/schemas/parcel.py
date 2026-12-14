@@ -14,6 +14,7 @@ from app.models.enums import (
     LandShapeType,
     ParcelSourceStatus,
     SiteFeatureType,
+    SurveyVerificationStatus,
     ValidationStatus,
 )
 
@@ -233,6 +234,35 @@ class ManualShapePreviewResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class SurveyVerificationDecisionInput(BaseModel):
+    """Authorized surveyor or project owner workflow decision on a parcel survey."""
+
+    status: SurveyVerificationStatus
+    source_authority: str | None = Field(default=None, max_length=240)
+    survey_date: str | None = Field(default=None, max_length=40)
+    evidence_document_id: str | None = Field(default=None, max_length=36)
+    notes: str = Field(default="", max_length=1000)
+
+
+class SurveyVerificationRecordRead(BaseModel):
+    """Audit trail entry for parcel survey verification decisions."""
+
+    id: str
+    parcel_id: str
+    project_id: str
+    from_status: SurveyVerificationStatus
+    to_status: SurveyVerificationStatus
+    decision_by: str
+    reviewer_name: str | None = None
+    reviewer_role: str
+    source_authority: str | None = None
+    survey_date: str | None = None
+    evidence_document_id: str | None = None
+    notes: str
+    review_scope_note: str
+    created_at: datetime
+
+
 class ParcelRead(BaseModel):
     """Parcel summary record with multi-unit conversions and optional registration profile."""
 
@@ -250,6 +280,7 @@ class ParcelRead(BaseModel):
     source_authority: str | None
     stated_accuracy: str | None
     is_verified_geometry: bool
+    survey_verification_status: SurveyVerificationStatus = SurveyVerificationStatus.PENDING
     active_version: int
     created_by: str
     created_at: datetime
@@ -312,6 +343,7 @@ class ParcelGeometryResponse(BaseModel):
     source_document: SurveyDocumentRead | None
     registration: ParcelRegistrationRead | None = None
     attachments: list[ParcelAttachmentRead] = Field(default_factory=list)
+    verification_history: list[SurveyVerificationRecordRead] = Field(default_factory=list)
     versions: list[ParcelGeometryVersionRead] = Field(default_factory=list)
 
 

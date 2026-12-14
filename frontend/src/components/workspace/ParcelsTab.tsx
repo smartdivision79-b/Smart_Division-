@@ -5,6 +5,7 @@ import {
   getParcelGeometry,
   getSurveyDownloadLink,
   importParcelGeojson,
+  submitSurveyVerification,
   updateSiteFeatures,
   uploadParcelAttachment,
 } from "../../api/client";
@@ -13,9 +14,11 @@ import type {
   ParcelGeometryResponse,
   ProjectRole,
   SiteFeatureType,
+  SurveyVerificationStatus,
   UnitSystem,
 } from "../../types/api";
-import { REGISTRATION_STATUS_LABELS, type AppLanguage } from "../../utils/i18n";
+import { useI18n } from "../../i18n/I18nContext";
+import { getRegistrationStatusBadge, type AppLanguage } from "../../utils/i18n";
 import {
   convertAreaFromSqmAllUnits,
   formatAreaFromSqm,
@@ -46,8 +49,12 @@ export function ParcelsTab({
   parcels,
   onRefresh,
 }: ParcelsTabProps) {
+  const { language: contextLanguage, t } = useI18n();
+  const activeLanguage = language || contextLanguage;
+  const isTe = activeLanguage === "te";
   const canEdit = isTechnicalEditorRole(currentUserRole);
-  const isTe = language === "te";
+  const canVerifySurvey =
+    currentUserRole === "project_owner" || currentUserRole === "surveyor";
 
   const [selectedParcelId, setSelectedParcelId] = useState<string | null>(
     parcels[0]?.id ?? null,
@@ -64,11 +71,17 @@ export function ParcelsTab({
 
   // Surveyor GeoJSON import form
   const [geoFile, setGeoFile] = useState<File | null>(null);
-  const [crs, setCrs] = useState("EPSG:4326");
+  const [crs, setCrs] = useState("AUTO");
   const [surveyDate, setSurveyDate] = useState("");
   const [sourceAuthority, setSourceAuthority] = useState("");
   const [statedAccuracy, setStatedAccuracy] = useState("");
   const [importing, setImporting] = useState(false);
+
+  // Formal Survey Verification Workflow state (authorized surveyor / project_owner)
+  const [verifyAuthority, setVerifyAuthority] = useState("");
+  const [verifyDate, setVerifyDate] = useState("");
+  const [verifyNotes, setVerifyNotes] = useState("");
+  const [submittingVerification, setSubmittingVerification] = useState(false);
 
   // Attachment upload state
   const [attFile, setAttFile] = useState<File | null>(null);
@@ -100,6 +113,9 @@ export function ParcelsTab({
     try {
       const data = await getParcelGeometry(token, selectedParcelId, selectedVersion);
       setDetail(data);
+      setVerifyAuthority(data.parcel.source_authority ?? "");
+      setVerifyDate(data.parcel.survey_date ?? "");
+      setVerifyNotes("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load parcel geometry.");
     } finally {
@@ -178,6 +194,32 @@ export function ParcelsTab({
       setError(err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setUploadingAtt(false);
+    }
+  }
+
+  async function handleSurveyVerificationDecision(targetStatus: SurveyVerificationStatus) {
+    if (!selectedParcelId) return;
+    setError(null);
+    setNotice(null);
+    setSubmittingVerification(true);
+    try {
+      const updated = await submitSurveyVerification(token, selectedParcelId, {
+        status: targetStatus,
+        source_authority: verifyAuthority.trim() || undefined,
+        survey_date: verifyDate.trim() || undefined,
+        evidence_document_id: detail?.source_document?.id,
+        notes: verifyNotes.trim(),
+      });
+      setDetail(updated);
+      setVerifyNotes("");
+      await onRefresh();
+      setNotice(`Survey verification status updated to '${targetStatus}'.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update survey verification status.",
+      );
+    } finally {
+      setSubmittingVerification(false);
     }
   }
 
@@ -263,9 +305,7 @@ export function ParcelsTab({
   }
 
   const reg = detail?.registration ?? detail?.parcel.registration ?? null;
-  const regBadge =
-    REGISTRATION_STATUS_LABELS[reg?.registration_status ?? "draft"] ??
-    REGISTRATION_STATUS_LABELS.draft;
+  const regBadge = getRegistrationStatusBadge(reg?.registration_status ?? "draft", activeLanguage);
 
   return (
     <div className="space-y-5">
@@ -289,15 +329,9 @@ export function ParcelsTab({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              {isTe
-                ? "స్మార్ట్ భూమి నమోదు & GIS మ్యాప్ ఇన్‌పుట్"
-                : "Smart Land Registration & GIS Map Input"}
+              {t("parcels.wizardHeaderTitle")}
             </h3>
-            <p className="text-xs text-slate-600">
-              {isTe
-                ? "మ్యాప్‌లో గీయడం (విధానం A), కొలతల నమోదు (విధానం B), లేదా గ్రామం/సర్వే శోధన (విధానం C) ద్వారా భూమిని జోడించండి."
-                : "Select land on satellite imagery, enter manual shape dimensions, or search by village & survey reference."}
-            </p>
+            <p className="text-xs text-slate-600">{t("parcels.wizardHeaderDesc")}</p>
           </div>
           <button
             type="button"
@@ -307,7 +341,7 @@ export function ParcelsTab({
             }}
             className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
           >
-            {isTe ? "+ కొత్త భూమిని నమోదు చేయండి" : "+ Register Land (Map / Manual / Survey)"}
+            {t("parcels.registerLandBtn")}
           </button>
         </div>
       )}
@@ -316,7 +350,7 @@ export function ParcelsTab({
         <FarmerLandWizard
           token={token}
           projectId={projectId}
-          language={language}
+          language={activeLanguage}
           editingParcel={editingInWizard}
           onCompleted={handleWizardCompleted}
           onCancel={
@@ -332,16 +366,17 @@ export function ParcelsTab({
 
       {parcels.length === 0 && !wizardOpen ? (
         <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-600">
-          No parcels added yet. Use the 5-step map registration wizard to begin.
+          {t("parcels.noParcels")}
         </div>
       ) : (
         parcels.length > 0 && (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
               {parcels.map((p) => {
-                const statusKey = p.registration?.registration_status ?? "draft";
-                const statusInfo =
-                  REGISTRATION_STATUS_LABELS[statusKey] ?? REGISTRATION_STATUS_LABELS.draft;
+                const statusInfo = getRegistrationStatusBadge(
+                  p.registration?.registration_status ?? "draft",
+                  activeLanguage,
+                );
                 return (
                   <button
                     key={p.id}
@@ -365,7 +400,7 @@ export function ParcelsTab({
                       }`}
                     >
                       {p.registration?.village ? `${p.registration.village} • ` : ""}
-                      {isTe ? statusInfo.te : statusInfo.en}
+                      {statusInfo.label}
                     </div>
                   </button>
                 );
@@ -396,7 +431,7 @@ export function ParcelsTab({
                         <span
                           className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${regBadge.cls}`}
                         >
-                          {isTe ? regBadge.te : regBadge.en}
+                          {regBadge.label}
                         </span>
                         <span
                           className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${
@@ -406,51 +441,111 @@ export function ParcelsTab({
                           }`}
                         >
                           {detail.parcel.is_verified_geometry
-                            ? "Verified GeoJSON Geometry"
-                            : "Unverified Manual Data"}
+                            ? t("parcels.verifiedGeojsonBadge")
+                            : t("parcels.unverifiedManualBadge")}
                         </span>
+                        {(() => {
+                          const svStatus: SurveyVerificationStatus =
+                            detail.parcel.survey_verification_status ?? "pending";
+                          const svMeta: Record<
+                            SurveyVerificationStatus,
+                            { label: string; cls: string }
+                          > = {
+                            pending: {
+                              label: t("parcels.surveyReviewPending"),
+                              cls: "border-slate-300 bg-slate-100 text-slate-800",
+                            },
+                            under_review: {
+                              label: t("parcels.surveyReviewUnderReview"),
+                              cls: "border-sky-300 bg-sky-50 text-sky-900",
+                            },
+                            verified: {
+                              label: t("parcels.surveyReviewVerified"),
+                              cls: "border-emerald-300 bg-emerald-50 text-emerald-900",
+                            },
+                            rejected: {
+                              label: t("parcels.surveyReviewRejected"),
+                              cls: "border-rose-300 bg-rose-50 text-rose-900",
+                            },
+                          };
+                          const info = svMeta[svStatus] ?? svMeta.pending;
+                          return (
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${info.cls}`}
+                            >
+                              {info.label}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
 
+                    {detail.parcel.survey_verification_status !== "verified" && (
+                      <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+                        {detail.parcel.survey_verification_status === "rejected"
+                          ? t("parcels.surveyRejectedBanner")
+                          : !detail.parcel.is_verified_geometry
+                            ? t("parcels.surveyProvisionalBanner")
+                            : t("parcels.surveyAwaitingBanner")}
+                      </p>
+                    )}
+
                     {detail.active_geometry && (
                       <>
-                        <dl className="mt-3 grid gap-2 rounded-lg bg-slate-50 p-3 text-xs sm:grid-cols-4">
-                          <div>
-                            <dt className="text-slate-500">Measured Area</dt>
-                            <dd className="font-semibold text-slate-900">
-                              {formatAreaFromSqm(detail.active_geometry.area_sqm, unitSystem)}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-slate-500">Indian Units (Acres / Cents)</dt>
-                            <dd className="font-semibold text-slate-900">
-                              {(() => {
-                                const c = convertAreaFromSqmAllUnits(
-                                  detail.active_geometry.area_sqm,
-                                );
-                                return `${c.acre.toFixed(3)} ac (${c.cent.toFixed(1)} cents)`;
-                              })()}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-slate-500">Measured Perimeter</dt>
-                            <dd className="font-semibold text-slate-900">
-                              {formatLengthFromMeters(
-                                detail.active_geometry.perimeter_m,
-                                unitSystem,
-                              )}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-slate-500">Active Version</dt>
-                            <dd className="font-semibold text-slate-900">
-                              v{detail.active_geometry.version}{" "}
-                              {detail.active_geometry.is_immutable_source
-                                ? "(Immutable Source)"
-                                : "(Working Copy)"}
-                            </dd>
-                          </div>
-                        </dl>
+                        {(() => {
+                          const c = convertAreaFromSqmAllUnits(
+                            detail.active_geometry.area_sqm,
+                          );
+                          const isMapOrManual = !detail.parcel.is_verified_geometry;
+                          return (
+                            <dl
+                              dir="ltr"
+                              className="mt-3 grid gap-2 rounded-lg bg-slate-50 p-3 text-xs sm:grid-cols-5"
+                            >
+                              <div>
+                                <dt className="text-slate-500">
+                                  Measured Area ({isMapOrManual ? "Map/Manual Draft" : "Survey CRS"})
+                                </dt>
+                                <dd className="font-semibold text-slate-900">
+                                  {formatAreaFromSqm(detail.active_geometry.area_sqm, unitSystem)}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-slate-500">Metric (m² / Hectares)</dt>
+                                <dd className="font-semibold text-slate-900">
+                                  {c.m2.toLocaleString("en-IN", { maximumFractionDigits: 2 })} m² (
+                                  {c.hectare.toFixed(4)} ha)
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-slate-500">Imperial (Sq Ft / Sq Yd)</dt>
+                                <dd className="font-semibold text-slate-900">
+                                  {c.sqft.toLocaleString("en-US", { maximumFractionDigits: 1 })} sq ft /{" "}
+                                  {c.sqyd.toFixed(0)} sq yd
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-slate-500">Indian Revenue (Acres / Cents)</dt>
+                                <dd className="font-semibold text-slate-900">
+                                  {c.acre.toFixed(4)} ac ({c.cent.toFixed(2)} cents)
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-slate-500">Perimeter / Version</dt>
+                                <dd className="font-semibold text-slate-900">
+                                  {formatLengthFromMeters(
+                                    detail.active_geometry.perimeter_m,
+                                    unitSystem,
+                                  )}{" "}
+                                  • v{detail.active_geometry.version}{" "}
+                                  {detail.active_geometry.is_immutable_source
+                                    ? "(Source)"
+                                    : "(Draft)"}
+                                </dd>
+                              </div>
+                            </dl>
+                          );
+                        })()}
                       </>
                     )}
 
@@ -510,7 +605,7 @@ export function ParcelsTab({
                           }}
                           className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-900 hover:bg-sky-100"
                         >
-                          {isTe ? "5-దశల విజార్డ్‌లో సవరించండి" : "Edit / Resume in 5-Step Wizard"}
+                          {t("parcels.editInWizardBtn")}
                         </button>
                       )}
                       <button
@@ -523,7 +618,7 @@ export function ParcelsTab({
                         }
                         className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
                       >
-                        Download Land Summary PDF
+                        {t("parcels.downloadPdfBtn")}
                       </button>
                       <button
                         type="button"
@@ -535,14 +630,14 @@ export function ParcelsTab({
                         }
                         className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
                       >
-                        Download GeoJSON
+                        {t("parcels.downloadGeojsonBtn")}
                       </button>
                       <button
                         type="button"
                         onClick={() => window.print()}
                         className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
                       >
-                        Print Summary
+                        {t("parcels.printSummaryBtn")}
                       </button>
                     </div>
 
@@ -565,6 +660,112 @@ export function ParcelsTab({
                           Download original GeoJSON
                         </button>
                       </div>
+                    )}
+                  </div>
+
+                  {/* Formal Survey Verification Workflow & Audit History */}
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-semibold text-slate-900">
+                          {t("parcels.workflowTitle")}
+                        </h4>
+                        <p className="mt-0.5 text-[11px] text-slate-600">
+                          {t("parcels.workflowScopeNote")}
+                        </p>
+                      </div>
+                      <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700">
+                        Status: {detail.parcel.survey_verification_status ?? "pending"}
+                      </span>
+                    </div>
+
+                    {canVerifySurvey ? (
+                      <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          <input
+                            type="text"
+                            aria-label="Verification authority"
+                            value={verifyAuthority}
+                            onChange={(e) => setVerifyAuthority(e.target.value)}
+                            placeholder="Licensed surveyor / revenue office"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            aria-label="Verification survey date"
+                            value={verifyDate}
+                            onChange={(e) => setVerifyDate(e.target.value)}
+                            placeholder="Survey date (YYYY-MM-DD)"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            aria-label="Verification review notes"
+                            value={verifyNotes}
+                            onChange={(e) => setVerifyNotes(e.target.value)}
+                            placeholder="Review notes / rejection reason"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={submittingVerification}
+                            onClick={() => void handleSurveyVerificationDecision("under_review")}
+                            className="rounded border border-sky-300 bg-sky-50 px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                          >
+                            Mark Under Review
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submittingVerification}
+                            onClick={() => void handleSurveyVerificationDecision("verified")}
+                            className="rounded border border-emerald-600 bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            Verify Survey Docs
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submittingVerification}
+                            onClick={() => void handleSurveyVerificationDecision("rejected")}
+                            className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1 font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            Reject Survey
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-[11px] text-slate-500">
+                        Only the project owner or an assigned surveyor can mark a parcel survey
+                        under review, verified, or rejected.
+                      </p>
+                    )}
+
+                    {(detail.verification_history?.length ?? 0) > 0 && (
+                      <ul className="mt-3 space-y-1.5">
+                        {detail.verification_history?.map((rec) => (
+                          <li
+                            key={rec.id}
+                            className="rounded border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                <strong>
+                                  {rec.from_status} → {rec.to_status}
+                                </strong>{" "}
+                                by {rec.reviewer_name ?? rec.decision_by} ({rec.reviewer_role})
+                              </span>
+                              <span className="text-slate-500">
+                                {new Date(rec.created_at).toLocaleString()}
+                              </span>
+                            </div>
+                            {rec.notes && <p className="mt-0.5 text-slate-600">{rec.notes}</p>}
+                            <p className="mt-0.5 text-[10px] text-slate-500">
+                              {rec.review_scope_note}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
                     )}
                   </div>
 
@@ -668,14 +869,18 @@ export function ParcelsTab({
                           >
                             Coordinate Reference System (CRS)
                           </label>
-                          <input
+                          <select
                             id="geojson-crs"
-                            type="text"
                             value={crs}
                             onChange={(e) => setCrs(e.target.value)}
-                            placeholder="EPSG:4326, EPSG:32643, or LOCAL:METRIC"
                             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                          />
+                          >
+                            <option value="AUTO">Auto-detect from GeoJSON / WGS84</option>
+                            <option value="EPSG:4326">EPSG:4326 (WGS84 Lat/Lon)</option>
+                            <option value="EPSG:32643">EPSG:32643 (UTM Zone 43N India)</option>
+                            <option value="EPSG:32644">EPSG:32644 (UTM Zone 44N India)</option>
+                            <option value="LOCAL:METRIC">LOCAL:METRIC (Metres)</option>
+                          </select>
                         </div>
 
                         <input

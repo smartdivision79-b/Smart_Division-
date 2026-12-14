@@ -140,6 +140,24 @@ export function isTechnicalEditorRole(role: ProjectRole): boolean {
   return role === "project_owner" || role === "surveyor" || role === "professional_editor";
 }
 
+export type TranslateFn = (key: string, vars?: Record<string, string | number>, fallback?: string) => string;
+
+export function getRoleLabel(role: ProjectRole, t: TranslateFn): string {
+  return t(`enums.roles.${role}`, undefined, ROLE_LABELS[role]);
+}
+
+export function getAllocationModeLabel(mode: AllocationMode, t: TranslateFn): string {
+  return t(`enums.allocationMode.${mode}`, undefined, ALLOCATION_MODE_LABELS[mode]);
+}
+
+export function getSharedPolicyLabel(policy: SharedAreaPolicy, t: TranslateFn): string {
+  return t(`enums.sharedPolicy.${policy}`, undefined, SHARED_POLICY_LABELS[policy]);
+}
+
+export function getProjectStatusLabel(status: ProjectStatus, t: TranslateFn): string {
+  return t(`enums.projectStatus.${status}`, undefined, PROJECT_STATUS_META[status].label);
+}
+
 export const ALLOCATION_MODE_LABELS: Record<AllocationMode, string> = {
   equal_area: "Equal area",
   ownership_share: "Ownership share-based",

@@ -27,6 +27,8 @@ from app.models.enums import (
     LandRegistrationStatus,
     LandShapeType,
     ParcelSourceStatus,
+    ProjectRole,
+    SurveyVerificationStatus,
     ValidationStatus,
 )
 from app.models.parcel import (
@@ -35,6 +37,7 @@ from app.models.parcel import (
     ParcelGeometryVersion,
     ParcelRegistration,
     SurveyDocument,
+    SurveyVerificationRecord,
 )
 from app.models.project import Project
 from app.models.user import User, utc_now
@@ -52,6 +55,8 @@ from app.schemas.parcel import (
     ParcelRegistrationRead,
     SiteFeaturesUpdate,
     SurveyDocumentRead,
+    SurveyVerificationDecisionInput,
+    SurveyVerificationRecordRead,
 )
 from app.services.audit import record_audit_event
 from app.services.exporter import generate_parcel_summary_pdf_bytes
@@ -156,6 +161,7 @@ def _parcel_to_read(parcel: Parcel, registration: ParcelRegistration | None = No
         source_authority=parcel.source_authority,
         stated_accuracy=parcel.stated_accuracy,
         is_verified_geometry=parcel.is_verified_geometry,
+        survey_verification_status=parcel.survey_verification_status,
         active_version=parcel.active_version,
         created_by=parcel.created_by,
         created_at=parcel.created_at,
@@ -786,6 +792,7 @@ def save_map_boundary_draft(
     parcel.projected_crs = processed.projected_crs
     parcel.stated_accuracy = "Map-derived boundary drawing (unverified)"
     parcel.is_verified_geometry = False
+    parcel.survey_verification_status = SurveyVerificationStatus.PENDING
     parcel.updated_at = utc_now()
     session.add(parcel)
 
@@ -836,7 +843,7 @@ def save_map_boundary_draft(
 async def import_parcel_geojson(
     parcel_id: str,
     file: UploadFile = File(...),
-    crs: str = Form(default="EPSG:4326"),
+    crs: str = Form(default="AUTO"),
     survey_date: str | None = Form(default=None),
     source_authority: str | None = Form(default=None),
     units: str = Form(default="metre"),
@@ -945,8 +952,31 @@ async def import_parcel_geojson(
     parcel.source_authority = source_authority or parcel.source_authority
     parcel.stated_accuracy = stated_accuracy or parcel.stated_accuracy
     parcel.is_verified_geometry = True
+    previous_sv_status = parcel.survey_verification_status.value
+    parcel.survey_verification_status = SurveyVerificationStatus.UNDER_REVIEW
     parcel.updated_at = utc_now()
     session.add(parcel)
+
+    _, membership = require_project_access(
+        session,
+        parcel.project_id,
+        current_user,
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
+    )
+    session.add(
+        SurveyVerificationRecord(
+            parcel_id=parcel.id,
+            project_id=parcel.project_id,
+            from_status=previous_sv_status,
+            to_status=SurveyVerificationStatus.UNDER_REVIEW.value,
+            decision_by=current_user.id,
+            reviewer_role=membership.role.value,
+            source_authority=parcel.source_authority,
+            survey_date=parcel.survey_date,
+            evidence_document_id=survey_doc.id,
+            notes="Survey file uploaded; awaiting authorized surveyor or project owner sign-off.",
+        )
+    )
 
     reg = _get_or_create_registration(session, parcel=parcel, user_id=current_user.id)
     reg.identification_method = LandIdentificationMethod.SURVEY_GEOJSON.value
@@ -1048,6 +1078,18 @@ def get_parcel_geometry(
             .order_by(ParcelAttachment.created_at.desc())
         ).all()
     )
+    sv_records = list(
+        session.exec(
+            select(SurveyVerificationRecord)
+            .where(SurveyVerificationRecord.parcel_id == parcel.id)
+            .order_by(SurveyVerificationRecord.created_at.desc())
+        ).all()
+    )
+    reviewer_ids = {r.decision_by for r in sv_records}
+    reviewer_names: dict[str, str] = {}
+    if reviewer_ids:
+        for u in session.exec(select(User).where(User.id.in_(reviewer_ids))).all():
+            reviewer_names[u.id] = u.display_name
 
     return ParcelGeometryResponse(
         parcel=_parcel_to_read(parcel, reg),
@@ -1055,7 +1097,176 @@ def get_parcel_geometry(
         source_document=_doc_to_read(source_doc) if source_doc else None,
         registration=_reg_to_read(reg),
         attachments=[_attachment_to_read(a) for a in attachments],
+        verification_history=[
+            SurveyVerificationRecordRead(
+                id=rec.id,
+                parcel_id=rec.parcel_id,
+                project_id=rec.project_id,
+                from_status=SurveyVerificationStatus(rec.from_status),
+                to_status=SurveyVerificationStatus(rec.to_status),
+                decision_by=rec.decision_by,
+                reviewer_name=reviewer_names.get(rec.decision_by),
+                reviewer_role=rec.reviewer_role,
+                source_authority=rec.source_authority,
+                survey_date=rec.survey_date,
+                evidence_document_id=rec.evidence_document_id,
+                notes=rec.notes,
+                review_scope_note=rec.review_scope_note,
+                created_at=rec.created_at,
+            )
+            for rec in sv_records
+        ],
         versions=[_version_to_read(v) for v in versions],
+    )
+
+
+@router.post("/parcels/{parcel_id}/survey-verification", response_model=ParcelGeometryResponse)
+def update_parcel_survey_verification(
+    parcel_id: str,
+    payload: SurveyVerificationDecisionInput,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> ParcelGeometryResponse:
+    """Formal surveyor/owner workflow decision on survey documents (never certifies legal title)."""
+    parcel = session.get(Parcel, parcel_id)
+    if parcel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parcel not found.")
+
+    _, membership = require_project_access(
+        session,
+        parcel.project_id,
+        current_user,
+        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.SURVEYOR},
+    )
+
+    if payload.evidence_document_id:
+        ev_doc = session.get(SurveyDocument, payload.evidence_document_id)
+        if ev_doc is None or ev_doc.parcel_id != parcel.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Referenced survey evidence document was not found on this parcel.",
+            )
+
+    prev_status = parcel.survey_verification_status
+    next_status = payload.status
+    eff_authority = (payload.source_authority or parcel.source_authority or "").strip() or None
+    eff_date = (payload.survey_date or parcel.survey_date or "").strip() or None
+
+    if next_status == SurveyVerificationStatus.VERIFIED:
+        if parcel.active_version < 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Add or import parcel geometry before marking a survey verified.",
+            )
+        if not eff_authority or not eff_date:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    "Survey authority and survey date are required before marking "
+                    "survey_verification_status as verified."
+                ),
+            )
+        has_survey_doc = (
+            session.exec(
+                select(SurveyDocument).where(SurveyDocument.parcel_id == parcel.id)
+            ).first()
+            is not None
+        )
+        has_attachment = (
+            session.exec(
+                select(ParcelAttachment).where(ParcelAttachment.parcel_id == parcel.id)
+            ).first()
+            is not None
+        )
+        if not (parcel.is_verified_geometry or has_survey_doc or has_attachment):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    "A user-drawn boundary or manual entry without uploaded survey GeoJSON or "
+                    "supporting survey evidence cannot be marked verified."
+                ),
+            )
+
+    if next_status == SurveyVerificationStatus.REJECTED and not payload.notes.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Rejection notes explaining what must be corrected are required.",
+        )
+
+    parcel.survey_verification_status = next_status
+    if eff_authority:
+        parcel.source_authority = eff_authority
+    if eff_date:
+        parcel.survey_date = eff_date
+
+    reg = _get_or_create_registration(session, parcel=parcel, user_id=current_user.id)
+    if next_status == SurveyVerificationStatus.VERIFIED:
+        parcel.is_verified_geometry = True
+        reg.verification_source = eff_authority
+        reg.verification_date = eff_date
+        reg.verification_notes = payload.notes.strip() or (
+            "Survey document verification completed by authorized reviewer "
+            "(does not certify legal title)."
+        )
+        reg.registration_status = LandRegistrationStatus.OFFICIALLY_VERIFIED.value
+    elif next_status == SurveyVerificationStatus.REJECTED:
+        parcel.is_verified_geometry = False
+        reg.verification_notes = payload.notes.strip()
+        if reg.registration_status == LandRegistrationStatus.OFFICIALLY_VERIFIED.value:
+            reg.registration_status = LandRegistrationStatus.PENDING_VERIFICATION.value
+    elif next_status == SurveyVerificationStatus.UNDER_REVIEW:
+        if reg.registration_status != LandRegistrationStatus.OFFICIALLY_VERIFIED.value:
+            reg.registration_status = LandRegistrationStatus.PENDING_VERIFICATION.value
+
+    parcel.updated_at = utc_now()
+    reg.updated_by = current_user.id
+    reg.updated_at = utc_now()
+    session.add(parcel)
+    session.add(reg)
+
+    review_scope_note = (
+        "Survey document verification confirms submitted survey evidence & review decision only; "
+        "it does NOT establish or certify legal land title or ownership."
+    )
+    record = SurveyVerificationRecord(
+        parcel_id=parcel.id,
+        project_id=parcel.project_id,
+        from_status=prev_status.value,
+        to_status=next_status.value,
+        decision_by=current_user.id,
+        reviewer_role=membership.role.value,
+        source_authority=eff_authority,
+        survey_date=eff_date,
+        evidence_document_id=payload.evidence_document_id,
+        notes=payload.notes.strip(),
+        review_scope_note=review_scope_note,
+    )
+    session.add(record)
+    session.flush()
+
+    record_audit_event(
+        session,
+        project_id=parcel.project_id,
+        actor_id=current_user.id,
+        event_type="parcel.survey_verification_updated",
+        object_type="parcel",
+        object_id=parcel.id,
+        before={"survey_verification_status": prev_status.value},
+        after={
+            "survey_verification_status": next_status.value,
+            "source_authority": eff_authority,
+            "survey_date": eff_date,
+            "notes": payload.notes.strip(),
+            "review_scope_note": review_scope_note,
+        },
+    )
+    session.commit()
+    return get_parcel_geometry(
+        parcel_id=parcel.id,
+        version=None,
+        include_versions=True,
+        current_user=current_user,
+        session=session,
     )
 
 

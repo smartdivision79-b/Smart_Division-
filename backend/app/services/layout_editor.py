@@ -260,6 +260,9 @@ def _evaluate_edit_candidate(
         owner_preferences_by_owner=prefs_by_owner,
         area_tolerance_pct=area_tol,
         parcel_is_verified=bool(parcel and parcel.is_verified_geometry),
+        parcel_survey_verification_status=(
+            parcel.survey_verification_status.value if parcel else None
+        ),
         parcel_validation_status=parcel_ver.validation_status.value,
         has_unverified_owners=has_unverified_owners,
         water_body_present=water_body_present,

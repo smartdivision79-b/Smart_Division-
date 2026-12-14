@@ -161,7 +161,7 @@ async def proxy_gis_tile(
         content=content,
         media_type=ctype,
         headers={
-            "Cache-Control": "public, max-age=3600",
+            "Cache-Control": "public, max-age=86400",
             "X-Content-Type-Options": "nosniff",
         },
     )

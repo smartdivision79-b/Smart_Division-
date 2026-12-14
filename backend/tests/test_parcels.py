@@ -394,3 +394,178 @@ def test_step6_and_step7_provenance_and_layout_site_feature_layers(
     layer_labels = {f["label"] for f in detail["parcel_site_features"]}
     assert "Irrigation Canal" in layer_labels
     assert "North Village Road" in layer_labels
+
+
+def test_survey_verification_workflow_states_rbac_and_history(client: TestClient) -> None:
+    """Verify survey workflow transitions, evidence gate, RBAC, and title disclaimer."""
+    owner_h, _ = register_and_login(client, email="sv_owner@example.com", display_name="SV Owner")
+    surveyor_h, _ = register_and_login(
+        client, email="sv_surveyor@example.com", display_name="SV Surveyor"
+    )
+    part_h, _ = register_and_login(
+        client, email="sv_part@example.com", display_name="SV Participant"
+    )
+
+    proj_id = client.post(
+        "/projects", headers=owner_h, json={"name": "Verification Estate"}
+    ).json()["id"]
+    for email, role in [
+        ("sv_surveyor@example.com", "surveyor"),
+        ("sv_part@example.com", "participant"),
+    ]:
+        assert (
+            client.post(
+                f"/projects/{proj_id}/members",
+                headers=owner_h,
+                json={"email": email, "role": role, "invitation_status": "active"},
+            ).status_code
+            == 201
+        )
+
+    # Manual/map boundary draft cannot be marked verified without survey evidence
+    draft_parcel_id = client.post(
+        f"/projects/{proj_id}/parcels",
+        headers=owner_h,
+        json={"name": "Draft Polygon", "length_m": 50.0, "width_m": 40.0},
+    ).json()["id"]
+    client.post(
+        f"/parcels/{draft_parcel_id}/boundary-draft",
+        headers=owner_h,
+        json={
+            "geojson": {
+                "type": "Polygon",
+                "coordinates": [
+                    [
+                        [79.55, 16.87],
+                        [79.551, 16.87],
+                        [79.551, 16.871],
+                        [79.55, 16.871],
+                        [79.55, 16.87],
+                    ]
+                ],
+            },
+            "crs": "EPSG:4326",
+        },
+    )
+    no_ev = client.post(
+        f"/parcels/{draft_parcel_id}/survey-verification",
+        headers=surveyor_h,
+        json={
+            "status": "verified",
+            "source_authority": "Licensed Surveyor",
+            "survey_date": "2026-12-10",
+            "notes": "No evidence uploaded",
+        },
+    )
+    assert no_ev.status_code == 422
+
+    # GeoJSON survey upload starts in under_review with an audit entry
+    surveyed_id = client.post(
+        f"/projects/{proj_id}/parcels",
+        headers=owner_h,
+        json={"name": "Surveyed Parcel"},
+    ).json()["id"]
+    rect = {
+        "type": "Polygon",
+        "coordinates": [[[0, 0], [100, 0], [100, 60], [0, 60], [0, 0]]],
+    }
+    imp = client.post(
+        f"/parcels/{surveyed_id}/imports",
+        headers=surveyor_h,
+        files={"file": ("fmb.geojson", _make_geojson_bytes(rect), "application/geo+json")},
+        data={"crs": "LOCAL:METRIC"},
+    )
+    assert imp.status_code == 200
+    assert imp.json()["parcel"]["survey_verification_status"] == "under_review"
+    assert len(imp.json()["verification_history"]) == 1
+
+    # Non-surveyor participant cannot verify or reject
+    forbidden = client.post(
+        f"/parcels/{surveyed_id}/survey-verification",
+        headers=part_h,
+        json={"status": "verified", "source_authority": "Self", "survey_date": "2026-12-10"},
+    )
+    assert forbidden.status_code == 403
+
+    # Reject requires reason note
+    bad_reject = client.post(
+        f"/parcels/{surveyed_id}/survey-verification",
+        headers=surveyor_h,
+        json={"status": "rejected", "notes": "   "},
+    )
+    assert bad_reject.status_code == 422
+
+    rej = client.post(
+        f"/parcels/{surveyed_id}/survey-verification",
+        headers=surveyor_h,
+        json={"status": "rejected", "notes": "Missing surveyor stamp on FMB scan."},
+    )
+    assert rej.status_code == 200
+    assert rej.json()["parcel"]["survey_verification_status"] == "rejected"
+    assert rej.json()["parcel"]["is_verified_geometry"] is False
+
+    # Authorized surveyor verifies with authority & date; record states it does not certify title
+    ver = client.post(
+        f"/parcels/{surveyed_id}/survey-verification",
+        headers=surveyor_h,
+        json={
+            "status": "verified",
+            "source_authority": "Mandal Revenue Surveyor #42",
+            "survey_date": "2026-12-12",
+            "notes": "Verified against FMB field measurements.",
+        },
+    )
+    assert ver.status_code == 200, ver.text
+    vdata = ver.json()
+    assert vdata["parcel"]["survey_verification_status"] == "verified"
+    assert vdata["parcel"]["is_verified_geometry"] is True
+    assert len(vdata["verification_history"]) == 3
+    latest = vdata["verification_history"][0]
+    assert latest["to_status"] == "verified"
+    assert "does NOT establish or certify legal land title" in latest["review_scope_note"]
+
+
+def test_geojson_auto_crs_detection_respects_embedded_utm_crs(client: TestClient) -> None:
+    """Verify default AUTO CRS reads embedded GeoJSON CRS without overriding to EPSG:4326."""
+    headers, _ = register_and_login(
+        client, email="autocrs@example.com", display_name="Auto CRS User"
+    )
+    proj_id = client.post("/projects", headers=headers, json={"name": "Auto CRS Test"}).json()["id"]
+    parcel_id = client.post(
+        f"/projects/{proj_id}/parcels", headers=headers, json={"name": "Embedded UTM"}
+    ).json()["id"]
+
+    utm_embedded = {
+        "type": "Feature",
+        "crs": {"type": "name", "properties": {"name": "EPSG:32643"}},
+        "properties": {"source": "Survey"},
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [378000.0, 2048000.0],
+                    [378100.0, 2048000.0],
+                    [378100.0, 2048060.0],
+                    [378000.0, 2048060.0],
+                    [378000.0, 2048000.0],
+                ]
+            ],
+        },
+    }
+    res = client.post(
+        f"/parcels/{parcel_id}/imports",
+        headers=headers,
+        files={
+            "file": (
+                "embedded_utm.geojson",
+                json.dumps(utm_embedded).encode("utf-8"),
+                "application/geo+json",
+            )
+        },
+        data={"crs": "AUTO"},
+    )
+    assert res.status_code == 200, res.text
+    parcel = res.json()["parcel"]
+    assert parcel["crs"] == "EPSG:32643"
+    assert parcel["projected_crs"] == "EPSG:32643"
+    assert abs(parcel["area_sqm"] - 6000.0) < 0.01

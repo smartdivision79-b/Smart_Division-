@@ -23,6 +23,7 @@ class User(SQLModel, table=True):
     email: str = Field(unique=True, index=True, max_length=320)
     password_hash: str = Field(max_length=512)
     display_name: str = Field(max_length=120)
+    preferred_language: str = Field(default="en", max_length=16)
     status: UserStatus = Field(default=UserStatus.ACTIVE, max_length=32)
     created_at: datetime = Field(default_factory=utc_now)
 

@@ -1,1 +1,30 @@
 @import "tailwindcss";
+
+:root {
+  font-family:
+    "Inter",
+    "Noto Sans",
+    "Noto Sans Devanagari",
+    "Noto Sans Telugu",
+    "Noto Sans Tamil",
+    "Noto Sans Kannada",
+    "Noto Sans Malayalam",
+    "Noto Sans Bengali",
+    "Noto Sans Gujarati",
+    "Noto Sans Gurmukhi",
+    "Noto Sans Oriya",
+    "Noto Sans Arabic",
+    "Noto Nastaliq Urdu",
+    "Noto Sans SC",
+    "Noto Sans JP",
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+}
+
+/* Preserve exact geometry, coordinates, SVG metric plans, and numeric tables in LTR regardless of UI RTL mode. */
+[dir="rtl"] .ltr-preserve {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

@@ -17,6 +17,7 @@ import type {
   UnitSystem,
 } from "../../types/api";
 import { DigitalTwin3D } from "../DigitalTwin3D";
+import { useI18n } from "../../i18n/I18nContext";
 import { isTechnicalEditorRole } from "../../utils/units";
 
 interface DevelopmentConceptsTabProps {
@@ -36,6 +37,7 @@ export function DevelopmentConceptsTab({
   parcels,
   layouts,
 }: DevelopmentConceptsTabProps) {
+  const { t } = useI18n();
   const canPlaceOrCost =
     isTechnicalEditorRole(currentUserRole) || currentUserRole === "participant";
   const canUploadTerrain = isTechnicalEditorRole(currentUserRole);
@@ -255,7 +257,7 @@ export function DevelopmentConceptsTab({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 text-xs">
         <div className="flex items-center gap-2">
           <label htmlFor="twin-layout-select" className="font-semibold text-slate-800">
-            Active 3D / Concept Layout:
+            {t("workspaceModules.conceptsTitle")}:
           </label>
           <select
             id="twin-layout-select"
@@ -282,12 +284,14 @@ export function DevelopmentConceptsTab({
       ) : (
         scene && (
           <>
-            <DigitalTwin3D
-              scene={scene}
-              unitSystem={unitSystem}
-              highlightedOwnerId={highlightedOwnerId}
-              onHighlightOwner={setHighlightedOwnerId}
-            />
+            <div dir="ltr">
+              <DigitalTwin3D
+                scene={scene}
+                unitSystem={unitSystem}
+                highlightedOwnerId={highlightedOwnerId}
+                onHighlightOwner={setHighlightedOwnerId}
+              />
+            </div>
 
             {/* Plot-to-Home Building Concept Advisor */}
             <div className="rounded-xl border border-slate-200 bg-white p-4">

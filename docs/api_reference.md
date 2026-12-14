@@ -4,7 +4,7 @@ Base URL (local development): `http://localhost:8000`
 Interactive OpenAPI / Swagger UI: `http://localhost:8000/docs`
 
 All authenticated routes require `Authorization: Bearer <jwt_token>`.
-All responses include security hardening headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) and apply configurable rate limiting (`RATE_LIMIT_PER_MINUTE`) on non-health routes.
+All responses include security hardening headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`) and apply configurable rate limiting (`RATE_LIMIT_PER_MINUTE`) on non-health routes.
 
 ---
 
@@ -20,10 +20,12 @@ All responses include security hardening headers (`X-Content-Type-Options: nosni
 
 | Method | Path | Auth / RBAC | Description & Status Codes |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/auth/register` | Public | Register account (`email`, `password`, `display_name`), hashes with PBKDF2-HMAC-SHA256 (`201`, `409` duplicate email). |
+| `POST` | `/auth/register` | Public | Register account (`email`, `password`, `display_name`, optional `preferred_language` defaulting to `"en"`), hashes with PBKDF2-HMAC-SHA256 (`201`, `409` duplicate email). |
 | `POST` | `/auth/login` | Public | Authenticate credentials and issue HS256 JWT token (`200`, `401` invalid credentials). |
-| `GET` | `/auth/me` | Authenticated | Return current user's profile (`200`, `401`). |
-| `GET` | `/auth/me/export` | Authenticated | GDPR/privacy self-export of caller's profile, project memberships, vote count, and comment count (`200`). |
+| `GET` | `/auth/me` | Authenticated | Return current user's profile including `preferred_language` (`200`, `401`). |
+| `PATCH` | `/auth/me` | Authenticated | Update current user's `display_name` and/or `preferred_language` (`en`, `te`, `hi`, `ta`, `kn`, `ml`, `mr`, `bn`, `gu`, `pa`, `or`, `as`, `sa`, `ur`, `es`, `fr`, `de`, `zh`, `ja`, `ar`, `pt`, `ru`) persisted per account (`200`, `422`). |
+| `GET` | `/auth/languages` | Public | List all 22 supported platform languages with native names and `ltr`/`rtl` directions (`200`). |
+| `GET` | `/auth/me/export` | Authenticated | GDPR/privacy self-export of caller's profile (incl. `preferred_language`), project memberships, vote count, and comment count (`200`). |
 
 ---
 
@@ -75,8 +77,9 @@ All responses include security hardening headers (`X-Content-Type-Options: nosni
 | `GET` | `/projects/{project_id}/parcels` | Any active member | List project parcels with multi-unit conversions (`cent`, `sqyd`, `acre`, `hectare`, `m2`, `sqft`) and registration metadata (`200`). |
 | `PATCH` | `/parcels/{parcel_id}/registration` | Owner / Prof. Editor | Update location hierarchy, survey/subdivision ref, land category, or draft/submit status; blocks invalid `officially_verified` self-claims (`200`, `422`). |
 | `POST` | `/parcels/{parcel_id}/boundary-draft` | Owner / Prof. Editor | Save map-drawn WGS84 polygon & map-placed location features, auto-project to UTM metres, and keep original coordinates separate (`200`, `409`, `422`). |
-| `POST` | `/parcels/{parcel_id}/imports` | Owner / Prof. Editor | Upload multipart `.geojson`/`.json` with CRS & source metadata; stores immutable v1 & projects to metres (`200`, `413`, `422`). |
-| `GET` | `/parcels/{parcel_id}/geometry` | Any active member | Return projected coordinates, WGS84 display GeoJSON, edge lengths, registration profile, attachments, and versions (`200`). |
+| `POST` | `/parcels/{parcel_id}/imports` | Owner / Prof. Editor | Upload multipart `.geojson`/`.json` with CRS (`AUTO` auto-detects embedded CRS or WGS84) & source metadata; stores immutable v1 & projects to metres (`200`, `413`, `422`). |
+| `POST` | `/parcels/{parcel_id}/survey-verification` | `project_owner` / `surveyor` | Record formal survey review transition (`pending`, `under_review`, `verified`, `rejected`) with required authority/date/evidence & non-title-certification note (`200`, `403`, `422`). |
+| `GET` | `/parcels/{parcel_id}/geometry` | Any active member | Return projected coordinates, WGS84 display GeoJSON, edge lengths, registration profile, attachments, `verification_history`, and versions (`200`). |
 | `POST` | `/parcels/{parcel_id}/site-features` | Owner / Prof. Editor | Attach or update roads, water bodies, buildings, trees, easements, or zones on new geometry version (`200`, `422`). |
 | `POST` | `/parcels/{parcel_id}/attachments` | Owner / Prof. Editor | Upload supporting parcel photographs or PDF/FMB/GeoJSON documents privately (`201`, `413`, `422`). |
 | `GET` | `/parcels/{parcel_id}/attachments` | Any active member | List private attachments for a parcel (`200`). |
@@ -100,7 +103,7 @@ All responses include security hardening headers (`X-Content-Type-Options: nosni
 | `GET` | `/gis/reverse` | Authenticated | Reverse-geocode clicked map or browser GPS `(lat, lon)` coordinates into suggested place hierarchy (`200`, `422`, `503`). |
 | `GET` | `/gis/streetview/status` | Authenticated | Check Google Street View metadata coverage and return legal disclaimer (`200`, `503`). |
 | `GET` | `/gis/streetview/image` | Authenticated | Proxy Street View image bytes server-side without exposing API key (`200`, `503`). |
-| `GET` | `/gis/tiles/{layer_id}/{z}/{x}/{y}` | Map Tile Proxy | Server-side tile proxy for configured Google/MapTiler/ArcGIS/Bhuvan/Cadastral/Hazard keys (`200`, `422`, `503`). |
+| `GET` | `/gis/tiles/{layer_id}/{z}/{x}/{y}` | Map Tile Proxy | Cached server-side tile proxy (`street_osm`, `topo_osm` with fallback, plus Google/MapTiler/ArcGIS/Bhuvan/Cadastral/Hazard) keeping keys off the client (`200`, `422`, `503`). |
 | `POST` | `/gis/search-land-reference` | Authenticated | Method C lookup combining place hierarchy + survey reference while honestly reporting cadastral dataset status (`200`, `422`). |
 
 ---
@@ -137,7 +140,7 @@ All responses include security hardening headers (`X-Content-Type-Options: nosni
 
 | Method | Path | Auth / RBAC | Description & Status Codes |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/projects/{project_id}/assistant/messages` | Any active member | Send prompt; server inspects DB metrics/rules, classifies intent, returns grounded answer + any `pending_confirmation` action (`201`, `403`). |
+| `POST` | `/projects/{project_id}/assistant/messages` | Any active member | Send prompt (`content`, optional `source_layout_id`, optional `language`); server inspects DB metrics/rules, classifies multilingual intents, and responds in the user's preferred language (`201`, `403`). |
 | `GET` | `/projects/{project_id}/assistant/messages` | Any active member | Retrieve conversation messages and pending action cards (`200`). |
 | `POST` | `/ai-actions/{action_id}/confirm` | Authorized Role | Explicitly confirm (`confirm=true`) or reject (`confirm=false`) a proposed mutation before DB write (`200`, `403`, `409`). |
 

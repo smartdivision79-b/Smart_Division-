@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import L from "leaflet";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as apiClient from "../../src/api/client";
 import { LandRegistrationMap } from "./gis/LandRegistrationMap";
@@ -107,6 +108,8 @@ describe("LandRegistrationMap", () => {
 
     expect(await screen.findByText(/Map-Derived Boundary Measurements/i)).toBeInTheDocument();
     expect(screen.getByText(/4 corner point\(s\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Square Metres \/ Hectares/i)).toBeInTheDocument();
+    expect(screen.getByText(/Square Feet \/ Sq Yards/i)).toBeInTheDocument();
     expect(screen.getByText(/Farm Borewell \(Point\)/i)).toBeInTheDocument();
 
     // Open layers panel, switch base layer to Street Map, verify boundary stays intact!
@@ -128,5 +131,42 @@ describe("LandRegistrationMap", () => {
     // Remove map-placed land feature cleanly
     fireEvent.click(screen.getByRole("button", { name: "Remove Farm Borewell" }));
     expect(screen.queryByText(/Farm Borewell \(Point\)/i)).not.toBeInTheDocument();
+  });
+
+  it("surfaces actionable retry and satellite fallback controls when map tiles error", async () => {
+    vi.spyOn(apiClient, "getGisProviders").mockRejectedValue(new Error("offline"));
+    const createdLayers: L.TileLayer[] = [];
+    vi.spyOn(L, "tileLayer").mockImplementation((url, options) => {
+      const layer = new L.TileLayer(url, options);
+      createdLayers.push(layer);
+      return layer;
+    });
+
+    const onBoundaryChange = vi.fn();
+    const onFeaturesChange = vi.fn();
+    render(
+      <LandRegistrationMap
+        token="tok"
+        onBoundaryChange={onBoundaryChange}
+        onFeaturesChange={onFeaturesChange}
+      />,
+    );
+
+    expect(createdLayers.length).toBeGreaterThan(0);
+    // Switch to Street Map (proxied /gis/tiles/street_osm/...) and simulate tile error
+    fireEvent.click(screen.getByRole("button", { name: /Layers/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Street Map" }));
+
+    const streetLayer = createdLayers[createdLayers.length - 1];
+    act(() => {
+      streetLayer.fire("tileerror");
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/map tiles failed to load/i);
+    expect(screen.getByRole("button", { name: /Retry Map Tiles/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Switch to Satellite Layer/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Satellite Layer/i }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

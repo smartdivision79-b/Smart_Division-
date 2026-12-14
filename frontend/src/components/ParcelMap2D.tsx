@@ -7,6 +7,8 @@ import {
 } from "maplibre-gl";
 import mapLibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { API_BASE_URL } from "../api/client";
+import { useI18n } from "../i18n/I18nContext";
 import type { ParcelGeometryVersion, SiteFeature, UnitSystem } from "../types/api";
 import {
   formatLengthFromMeters,
@@ -44,6 +46,7 @@ function collectAllPoints(rings: Ring[]): number[][] {
 }
 
 export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
+  const { t } = useI18n();
   const hasGeoCoords = Boolean(geometryVersion.display_wgs84_geojson);
   const [viewMode, setViewMode] = useState<"maplibre" | "metric_plan">(
     hasGeoCoords ? "maplibre" : "metric_plan",
@@ -52,6 +55,9 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
   const [showDimensions, setShowDimensions] = useState(true);
   const [showFeatures, setShowFeatures] = useState(true);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [tileError, setTileError] = useState<string | null>(null);
+  const [tilesLoading, setTilesLoading] = useState(false);
+  const [tileRetryNonce, setTileRetryNonce] = useState(0);
   const [cursorCoordinates, setCursorCoordinates] = useState<string | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -69,7 +75,10 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
     if (!container) return;
 
     setWebglError(null);
+    setTileError(null);
+    setTilesLoading(true);
     let map: MapLibreMap | null = null;
+    let resizeObserver: ResizeObserver | null = null;
 
     try {
       const wgsPolys = extractPolygons(geometryVersion.display_wgs84_geojson);
@@ -107,7 +116,11 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
           sources: {
             openstreetmap: {
               type: "raster",
-              tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+              tiles: [
+                `${API_BASE_URL}/gis/tiles/street_osm/{z}/{x}/{y}${
+                  tileRetryNonce > 0 ? `?retry=${tileRetryNonce}` : ""
+                }`,
+              ],
               tileSize: 256,
               attribution: "© OpenStreetMap contributors",
             },
@@ -184,12 +197,20 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
       });
       map.on("mouseout", () => setCursorCoordinates(null));
       map.on("error", (event) => {
-        setWebglError(
-          `Map data could not be loaded: ${event.error.message}. Check your internet connection and try again.`,
-        );
+        const msg = event?.error?.message ?? "Map tile source temporarily unavailable";
+        setTilesLoading(false);
+        if (msg.toLowerCase().includes("webgl")) {
+          setWebglError(`MapLibre WebGL unavailable (${msg}); showing Metric Plan view.`);
+          setViewMode("metric_plan");
+        } else {
+          setTileError(
+            `OpenStreetMap basemap tiles failed to load (${msg}). Your parcel boundary remains intact — retry tiles or switch to Metric Plan view.`,
+          );
+        }
       });
 
       map.on("load", () => {
+        setTilesLoading(false);
         if (minLon < maxLon && minLat < maxLat) {
           map?.fitBounds(
             [
@@ -200,7 +221,16 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
           );
         }
       });
+      map.on("idle", () => setTilesLoading(false));
+
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          map?.resize();
+        });
+        resizeObserver.observe(container);
+      }
     } catch (err) {
+      setTilesLoading(false);
       setWebglError(
         err instanceof Error
           ? `MapLibre WebGL unavailable (${err.message}); showing Metric Plan view.`
@@ -210,9 +240,10 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
     }
 
     return () => {
+      resizeObserver?.disconnect();
       map?.remove();
     };
-  }, [viewMode, geometryVersion, showBoundary, showFeatures]);
+  }, [viewMode, geometryVersion, showBoundary, showFeatures, tileRetryNonce]);
 
   // SVG Metric Engineering Plan projection
   const svgPlan = useMemo(() => {
@@ -376,18 +407,51 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
         <p className="rounded bg-amber-50 px-2.5 py-1 text-xs text-amber-800">{webglError}</p>
       )}
 
+      {tileError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          <span>{tileError}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTileError(null);
+                setTileRetryNonce((n) => n + 1);
+              }}
+              className="rounded border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              {t("map.retryTilesBtn")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("metric_plan")}
+              className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100"
+            >
+              {t("map.metricPlanFallbackBtn")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {viewMode === "maplibre" && hasGeoCoords ? (
         <div>
-          <p className="mb-2 text-xs text-slate-600">
-            OpenStreetMap example basemap. Pan and zoom anywhere in India. It does not show
-            land ownership or availability; parcel boundaries come only from imported survey data.
-          </p>
-          <div className="relative">
+          <p className="mb-2 text-xs text-slate-600">{t("map.basemapNotice")}</p>
+          <div dir="ltr" className="relative">
             <div
               ref={mapContainerRef}
               aria-label="MapLibre 2D Parcel Canvas"
               className="h-80 w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
             />
+            {tilesLoading && (
+              <div
+                role="status"
+                className="pointer-events-none absolute right-12 top-2 rounded bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow"
+              >
+                {t("map.loadingTiles")}
+              </div>
+            )}
             {cursorCoordinates && (
               <output className="absolute left-2 top-2 rounded bg-white/95 px-2 py-1 text-xs text-slate-700 shadow">
                 Lat, lon: {cursorCoordinates}
@@ -396,7 +460,7 @@ export function ParcelMap2D({ geometryVersion, unitSystem }: ParcelMap2DProps) {
           </div>
         </div>
       ) : svgPlan ? (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+        <div dir="ltr" className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
           <svg
             viewBox={`0 0 ${svgPlan.viewW} ${svgPlan.viewH}`}
             className="h-80 w-full"

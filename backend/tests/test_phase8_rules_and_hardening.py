@@ -106,7 +106,7 @@ def test_planning_rules_citation_conflict_promotion_security_and_mobile(
     health = client.get("/health")
     assert health.headers.get("X-Content-Type-Options") == "nosniff"
     assert health.headers.get("X-Frame-Options") == "DENY"
-    assert health.headers.get("Referrer-Policy") == "no-referrer"
+    assert health.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
 
     privacy = client.get("/auth/me/export", headers=viewer_h)
     assert privacy.status_code == 200
