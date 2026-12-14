@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   getProject,
+  getRequirementAnalysis,
   listAuditEvents,
   listConstraints,
   listLayouts,
@@ -19,6 +20,7 @@ import type {
   Project,
   ProjectMember,
   ProjectStatus,
+  RequirementAnalysis,
   SharedAreaPolicy,
   UnitSystem,
 } from "../types/api";
@@ -74,6 +76,7 @@ export function ProjectWorkspaceView({
   const [layouts, setLayouts] = useState<LayoutSummary[]>([]);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [owners, setOwners] = useState<Owner[]>([]);
+  const [requirementAnalysis, setRequirementAnalysis] = useState<RequirementAnalysis | null>(null);
   const [constraints, setConstraints] = useState<LayoutConstraint[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
 
@@ -93,12 +96,13 @@ export function ProjectWorkspaceView({
   const loadWorkspace = useCallback(async () => {
     setError(null);
     try {
-      const [proj, parcs, lays, mems, own, consts, events] = await Promise.all([
+      const [proj, parcs, lays, mems, own, reqAnalysis, consts, events] = await Promise.all([
         getProject(token, projectId),
         listParcels(token, projectId),
         listLayouts(token, projectId),
         listMembers(token, projectId),
         listOwners(token, projectId),
+        getRequirementAnalysis(token, projectId),
         listConstraints(token, projectId),
         listAuditEvents(token, projectId),
       ]);
@@ -107,6 +111,7 @@ export function ProjectWorkspaceView({
       setLayouts(lays);
       setMembers(mems);
       setOwners(own);
+      setRequirementAnalysis(reqAnalysis);
       setConstraints(consts);
       setAuditEvents(events);
 
@@ -486,6 +491,7 @@ export function ProjectWorkspaceView({
               unitSystem={unitSystem}
               owners={owners}
               members={members}
+              requirementAnalysis={requirementAnalysis}
               onRefresh={loadWorkspace}
             />
           )}
@@ -551,7 +557,13 @@ export function ProjectWorkspaceView({
               <div>
                 <dt className="text-slate-500">Total Recorded Shares</dt>
                 <dd className="font-semibold text-slate-900">
-                  {owners.length === 0 ? "No owners yet" : shareTotal.toFixed(2)}
+                  {owners.length === 0
+                    ? "No owners yet"
+                    : `${shareTotal.toFixed(1)}% ${
+                        Math.abs(shareTotal - 100) <= 0.01 && missingShareOwners.length === 0
+                          ? "(complete)"
+                          : "(incomplete / unallocated)"
+                      }`}
                 </dd>
               </div>
               <div>

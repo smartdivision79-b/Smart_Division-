@@ -3,9 +3,13 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session, select
 
-from app.core.security import get_current_user, require_project_access
+from app.core.security import (
+    PARTICIPANT_WRITE_ROLES,
+    TECHNICAL_EDITOR_ROLES,
+    get_current_user,
+    require_project_access,
+)
 from app.db.session import get_session
-from app.models.enums import ProjectRole
 from app.models.expansion import TerrainDataset
 from app.models.layout import Layout, Plot
 from app.models.parcel import Parcel
@@ -38,11 +42,7 @@ def _get_layout_for_member(
     layout = session.get(Layout, layout_id)
     if layout is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layout not found.")
-    allowed = (
-        {ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR, ProjectRole.PARTICIPANT}
-        if write_required
-        else None
-    )
+    allowed = PARTICIPANT_WRITE_ROLES if write_required else None
     project, _ = require_project_access(
         session, layout.project_id, current_user, allowed_roles=allowed
     )
@@ -81,11 +81,7 @@ def post_building_concept(
         session,
         layout.project_id,
         current_user,
-        allowed_roles={
-            ProjectRole.PROJECT_OWNER,
-            ProjectRole.PROFESSIONAL_EDITOR,
-            ProjectRole.PARTICIPANT,
-        },
+        allowed_roles=PARTICIPANT_WRITE_ROLES,
     )
     return create_building_concept(
         session, plot=plot, layout=layout, current_user=current_user, payload=payload
@@ -111,7 +107,7 @@ def post_terrain_analysis(
         session,
         parcel.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
     return analyze_terrain_grid(session, parcel=parcel, current_user=current_user, payload=payload)
 

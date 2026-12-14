@@ -34,6 +34,9 @@ import type {
   Owner,
   OwnerPreferenceHistory,
   OwnerPreferenceInput,
+  OwnerShareSummary,
+  PreferenceMatchingReport,
+  RequirementAnalysis,
   Parcel,
   ParcelAttachment,
   ParcelGeometryResponse,
@@ -247,8 +250,48 @@ export function updateMember(
   });
 }
 
+export function respondToInvitation(
+  token: string,
+  projectId: string,
+  decision: "accept" | "decline",
+): Promise<ProjectMember> {
+  return request<ProjectMember>(`/projects/${projectId}/members/respond`, {
+    method: "POST",
+    token,
+    body: { decision },
+  });
+}
+
 export function listOwners(token: string, projectId: string): Promise<Owner[]> {
   return request<Owner[]>(`/projects/${projectId}/owners`, { token });
+}
+
+export function getOwnersSummary(token: string, projectId: string): Promise<OwnerShareSummary> {
+  return request<OwnerShareSummary>(`/projects/${projectId}/owners/summary`, { token });
+}
+
+export function getRequirementAnalysis(
+  token: string,
+  projectId: string,
+): Promise<RequirementAnalysis> {
+  return request<RequirementAnalysis>(`/projects/${projectId}/owners/requirement-analysis`, {
+    token,
+  });
+}
+
+export function getPreferenceMatching(
+  token: string,
+  projectId: string,
+  options: { layoutId?: string; useAi?: boolean } = {},
+): Promise<PreferenceMatchingReport> {
+  const params = new URLSearchParams();
+  if (options.layoutId) params.set("layout_id", options.layoutId);
+  if (options.useAi) params.set("use_ai", "true");
+  const qs = params.toString();
+  return request<PreferenceMatchingReport>(
+    `/projects/${projectId}/preference-matching${qs ? `?${qs}` : ""}`,
+    { token },
+  );
 }
 
 export function addOwner(
@@ -260,6 +303,7 @@ export function addOwner(
     contact_reference?: string | null;
     ownership_share?: number | null;
     preferred_plot_area_sqm?: number | null;
+    supporting_record_reference?: string | null;
   },
 ): Promise<Owner> {
   return request<Owner>(`/projects/${projectId}/owners`, {
@@ -278,6 +322,7 @@ export function addOwners(
     contact_reference?: string | null;
     ownership_share?: number | null;
     preferred_plot_area_sqm?: number | null;
+    supporting_record_reference?: string | null;
   }>,
 ): Promise<Owner[]> {
   return request<Owner[]>(`/projects/${projectId}/owners/bulk`, {
@@ -296,6 +341,8 @@ export function updateOwner(
     contact_reference: string | null;
     ownership_share: number | null;
     preferred_plot_area_sqm: number | null;
+    ownership_verification_status: "unverified" | "records_checked";
+    supporting_record_reference: string | null;
   }>,
 ): Promise<Owner> {
   return request<Owner>(`/owners/${ownerId}`, {
@@ -640,6 +687,11 @@ export function getLayoutMetrics(
     w_pref: number;
     w_burden: number;
   },
+  valuation?: {
+    rate_per_sqm?: number;
+    valuation_source?: string;
+    valuation_date?: string;
+  },
 ): Promise<LayoutScorecard> {
   const params = new URLSearchParams();
   if (weights) {
@@ -648,6 +700,11 @@ export function getLayoutMetrics(
     params.set("w_shape", String(weights.w_shape));
     params.set("w_pref", String(weights.w_pref));
     params.set("w_burden", String(weights.w_burden));
+  }
+  if (valuation?.rate_per_sqm && valuation.rate_per_sqm > 0 && valuation.valuation_source) {
+    params.set("rate_per_sqm", String(valuation.rate_per_sqm));
+    params.set("valuation_source", valuation.valuation_source);
+    if (valuation.valuation_date) params.set("valuation_date", valuation.valuation_date);
   }
   const qs = params.toString();
   return request<LayoutScorecard>(`/layouts/${layoutId}/metrics${qs ? `?${qs}` : ""}`, {
@@ -665,6 +722,11 @@ export function getLayoutComparison(
     w_pref: number;
     w_burden: number;
   },
+  valuation?: {
+    rate_per_sqm?: number;
+    valuation_source?: string;
+    valuation_date?: string;
+  },
 ): Promise<LayoutComparison> {
   const params = new URLSearchParams();
   if (weights) {
@@ -673,6 +735,11 @@ export function getLayoutComparison(
     params.set("w_shape", String(weights.w_shape));
     params.set("w_pref", String(weights.w_pref));
     params.set("w_burden", String(weights.w_burden));
+  }
+  if (valuation?.rate_per_sqm && valuation.rate_per_sqm > 0 && valuation.valuation_source) {
+    params.set("rate_per_sqm", String(valuation.rate_per_sqm));
+    params.set("valuation_source", valuation.valuation_source);
+    if (valuation.valuation_date) params.set("valuation_date", valuation.valuation_date);
   }
   const qs = params.toString();
   return request<LayoutComparison>(
@@ -737,6 +804,55 @@ export function listApprovals(token: string, projectId: string): Promise<Approva
 
 export function listRevisions(token: string, projectId: string): Promise<RevisionItem[]> {
   return request<RevisionItem[]>(`/projects/${projectId}/revisions`, { token });
+}
+
+export function listChangeRequests(
+  token: string,
+  projectId: string,
+): Promise<import("../types/api").ChangeRequestItem[]> {
+  return request<import("../types/api").ChangeRequestItem[]>(
+    `/projects/${projectId}/change-requests`,
+    { token },
+  );
+}
+
+export function createChangeRequest(
+  token: string,
+  projectId: string,
+  payload: {
+    layout_id?: string | null;
+    plot_id?: string | null;
+    category: string;
+    title: string;
+    description: string;
+  },
+): Promise<import("../types/api").ChangeRequestItem> {
+  return request<import("../types/api").ChangeRequestItem>(
+    `/projects/${projectId}/change-requests`,
+    {
+      method: "POST",
+      token,
+      body: payload,
+    },
+  );
+}
+
+export function respondToChangeRequest(
+  token: string,
+  requestId: string,
+  payload: {
+    status: import("../types/api").ChangeRequestStatus;
+    response_note: string;
+  },
+): Promise<import("../types/api").ChangeRequestItem> {
+  return request<import("../types/api").ChangeRequestItem>(
+    `/change-requests/${requestId}/respond`,
+    {
+      method: "POST",
+      token,
+      body: payload,
+    },
+  );
 }
 
 export function getAssistantHistory(

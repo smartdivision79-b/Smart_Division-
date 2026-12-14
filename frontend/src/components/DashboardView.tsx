@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { createProject, listProjects, updateProject } from "../api/client";
+import { createProject, listProjects, respondToInvitation, updateProject } from "../api/client";
 import type {
   AllocationMode,
   AreaUnit,
@@ -115,6 +115,16 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
       await loadProjects();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update project status.");
+    }
+  }
+
+  async function handleRespondInvitation(projectId: string, decision: "accept" | "decline") {
+    setError(null);
+    try {
+      await respondToInvitation(token, projectId, decision);
+      await loadProjects();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to respond to invitation.");
     }
   }
 
@@ -411,22 +421,48 @@ export function DashboardView({ token, unitSystem, onOpenProject }: DashboardVie
                 </p>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => onOpenProject(project.id)}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-                >
-                  Open Workspace
-                </button>
-                {project.current_user_role === "project_owner" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleArchive(project)}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    {project.status === "archived" ? "Reopen" : "Archive"}
-                  </button>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                {project.current_user_invitation_status === "invited" ? (
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
+                      Invitation Pending
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleRespondInvitation(project.id, "accept")}
+                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+                      >
+                        Accept Invitation
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRespondInvitation(project.id, "decline")}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(project.id)}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                    >
+                      Open Workspace
+                    </button>
+                    {project.current_user_role === "project_owner" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleArchive(project)}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        {project.status === "archived" ? "Reopen" : "Archive"}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </article>

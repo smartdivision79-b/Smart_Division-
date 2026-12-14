@@ -80,6 +80,39 @@ class ValidationCheckPreview(BaseModel):
     details_json: dict[str, Any]
 
 
+class AffectedPreferenceDeltaRead(BaseModel):
+    """Change in satisfaction for a single owner preference caused by a draft edit."""
+
+    preference_type: str
+    priority: str
+    priority_rank: int
+    before_fit_score: float | None
+    after_fit_score: float
+    delta_score: float
+    impact_status: Literal["improved", "worsened", "unchanged", "new"]
+    detail: str
+
+
+class OwnerEditImpactRead(BaseModel):
+    """Per-owner area, frontage, valuation, and preference impact across a draft edit."""
+
+    owner_id: str | None
+    owner_name: str
+    plot_label: str
+    area_before_sqm: float | None
+    area_after_sqm: float
+    area_delta_sqm: float
+    frontage_before_m: float | None
+    frontage_after_m: float
+    frontage_delta_m: float
+    preference_score_before: float | None
+    preference_score_after: float
+    preference_score_delta: float
+    estimated_value_delta: float | None = None
+    valuation_currency: str | None = None
+    affected_preferences: list[AffectedPreferenceDeltaRead] = Field(default_factory=list)
+
+
 class LayoutEditPreviewResponse(BaseModel):
     """Live re-validation and metric calculation output for candidate edits."""
 
@@ -92,6 +125,8 @@ class LayoutEditPreviewResponse(BaseModel):
     plots: list[PlotPreviewMetricRead]
     validations: list[ValidationCheckPreview]
     blocking_reasons: list[str]
+    owner_impacts: list[OwnerEditImpactRead] = Field(default_factory=list)
+    impact_summary: list[str] = Field(default_factory=list)
 
 
 class LayoutExportRequest(BaseModel):

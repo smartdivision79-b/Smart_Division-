@@ -3,9 +3,8 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session, select
 
-from app.core.security import get_current_user, require_project_access
+from app.core.security import TECHNICAL_EDITOR_ROLES, get_current_user, require_project_access
 from app.db.session import get_session
-from app.models.enums import ProjectRole
 from app.models.project import LayoutConstraint
 from app.models.user import User, utc_now
 from app.schemas.project import (
@@ -45,7 +44,7 @@ def create_constraint(
         session,
         project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     constraint = LayoutConstraint(
@@ -110,7 +109,7 @@ def update_constraint(
         session,
         project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     constraint = session.get(LayoutConstraint, constraint_id)

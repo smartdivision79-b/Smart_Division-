@@ -57,9 +57,26 @@ class ParcelRegistrationInput(BaseModel):
     soil_type: str | None = Field(default=None, max_length=160)
     current_land_use: str | None = Field(default=None, max_length=200)
 
+    estimated_rate_per_sqm: float | None = None
+    valuation_source: str | None = Field(default=None, max_length=240)
+    valuation_date: str | None = Field(default=None, max_length=40)
+
     verification_source: str | None = Field(default=None, max_length=240)
     verification_date: str | None = Field(default=None, max_length=40)
     verification_notes: str | None = Field(default=None, max_length=500)
+
+    @field_validator("estimated_rate_per_sqm")
+    @classmethod
+    def validate_estimated_rate(cls, value: float | None) -> float | None:
+        return _positive_finite(value, "Estimated rate per m2")
+
+    @model_validator(mode="after")
+    def validate_valuation_source(self) -> "ParcelRegistrationInput":
+        if self.estimated_rate_per_sqm is not None and not (self.valuation_source or "").strip():
+            raise ValueError(
+                "valuation_source is required whenever estimated_rate_per_sqm is provided."
+            )
+        return self
 
 
 class ParcelRegistrationRead(BaseModel):
@@ -95,6 +112,9 @@ class ParcelRegistrationRead(BaseModel):
     irrigation_source: str
     soil_type: str
     current_land_use: str
+    estimated_rate_per_sqm: float | None = None
+    valuation_source: str = ""
+    valuation_date: str | None = None
     verification_source: str | None
     verification_date: str | None
     verification_notes: str

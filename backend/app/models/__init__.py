@@ -2,7 +2,7 @@
 
 from app.models.ai import AiAction, AiConversation, AiMessage
 from app.models.audit import AuditEvent
-from app.models.collaboration import Approval, Comment, LayoutMetric, Revision, Vote
+from app.models.collaboration import Approval, ChangeRequest, Comment, LayoutMetric, Revision, Vote
 from app.models.document import Document
 from app.models.expansion import BuildingConcept, CostEstimate, TerrainDataset
 from app.models.layout import (
@@ -32,6 +32,7 @@ __all__ = [
     "Approval",
     "AuditEvent",
     "BuildingConcept",
+    "ChangeRequest",
     "Comment",
     "CostEstimate",
     "Document",

@@ -4,11 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.core.security import get_current_user, require_project_access
+from app.core.security import TECHNICAL_EDITOR_ROLES, get_current_user, require_project_access
 from app.db.session import get_session
 from app.models.ai import AiAction
 from app.models.collaboration import Comment, Vote
-from app.models.enums import AiActionStatus, InvitationStatus, ProjectRole
+from app.models.enums import AiActionStatus, InvitationStatus
 from app.models.layout import Layout
 from app.models.owner import Owner
 from app.models.parcel import Parcel
@@ -48,7 +48,7 @@ def post_rule_source(
         session,
         project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
     return register_and_extract_rule_source(
         session, project_id=project_id, current_user=current_user, payload=payload
@@ -82,7 +82,7 @@ def post_promote_rule_to_constraint(
         session,
         project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
     rule = session.get(ExtractedRule, rule_id)
     if rule is None or rule.project_id != project_id:

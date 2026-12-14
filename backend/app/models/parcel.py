@@ -152,6 +152,11 @@ class ParcelRegistration(SQLModel, table=True):
     soil_type: str = Field(default="", max_length=160)
     current_land_use: str = Field(default="", max_length=200)
 
+    # Optional provisional valuation reference (only when user supplies sourced rate data)
+    estimated_rate_per_sqm: float | None = Field(default=None)
+    valuation_source: str = Field(default="", max_length=240)
+    valuation_date: str | None = Field(default=None, max_length=40)
+
     # Verification record (only populated by explicit qualified/government verification)
     verification_source: str | None = Field(default=None, max_length=240)
     verification_date: str | None = Field(default=None, max_length=40)

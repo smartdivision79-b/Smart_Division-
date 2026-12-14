@@ -5,6 +5,7 @@ import {
   uploadRuleSource,
 } from "../../api/client";
 import type { ProjectRole, RulesOverviewResponse } from "../../types/api";
+import { isTechnicalEditorRole } from "../../utils/units";
 
 interface PlanningRulesTabProps {
   token: string;
@@ -38,8 +39,7 @@ export function PlanningRulesTab({
   currentUserRole,
   onRefresh,
 }: PlanningRulesTabProps) {
-  const canEdit =
-    currentUserRole === "project_owner" || currentUserRole === "professional_editor";
+  const canEdit = isTechnicalEditorRole(currentUserRole);
 
   const [overview, setOverview] = useState<RulesOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);

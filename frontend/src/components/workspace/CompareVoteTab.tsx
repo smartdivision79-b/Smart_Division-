@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   castVote,
+  createChangeRequest,
   createComment,
   finalizeApproval,
   getLayoutComparison,
   getLayoutDetail,
   getProjectVotes,
   listApprovals,
+  listChangeRequests,
   listComments,
   listRevisions,
+  respondToChangeRequest,
 } from "../../api/client";
 import type {
   ApprovalRecord,
+  ChangeRequestItem,
+  ChangeRequestStatus,
   CommentItem,
   LayoutComparison,
   LayoutDetail,
@@ -83,11 +88,26 @@ export function CompareVoteTab({
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [revisions, setRevisions] = useState<RevisionItem[]>([]);
+  const [changeRequests, setChangeRequests] = useState<ChangeRequestItem[]>([]);
+
+  const [crTitle, setCrTitle] = useState("");
+  const [crCategory, setCrCategory] = useState("boundary_adjustment");
+  const [crLayoutId, setCrLayoutId] = useState(layouts[0]?.id ?? "");
+  const [crDescription, setCrDescription] = useState("");
+  const [responseNotes, setResponseNotes] = useState<Record<string, string>>({});
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [highlightedOwnerId, setHighlightedOwnerId] = useState<string | null>(null);
+
+  // Step 10 optional provisional valuation reference (only applied when reliable rate & source provided)
+  const [ratePerSqmInput, setRatePerSqmInput] = useState("");
+  const [valuationSourceInput, setValuationSourceInput] = useState("");
+  const [valuationDateInput, setValuationDateInput] = useState("");
+  const [appliedValuation, setAppliedValuation] = useState<
+    { rate_per_sqm: number; valuation_source: string; valuation_date?: string } | undefined
+  >(undefined);
 
   // Vote / comment / approval inputs
   const [voteLayoutId, setVoteLayoutId] = useState(layouts[0]?.id ?? "");
@@ -100,20 +120,22 @@ export function CompareVoteTab({
     setLoading(true);
     setError(null);
     try {
-      const [voteRes, commRes, appRes, revRes] = await Promise.all([
+      const [voteRes, commRes, appRes, revRes, crRes] = await Promise.all([
         getProjectVotes(token, projectId),
         listComments(token, projectId),
         listApprovals(token, projectId),
         listRevisions(token, projectId),
+        listChangeRequests(token, projectId).catch(() => [] as ChangeRequestItem[]),
       ]);
       setTally(voteRes);
       setComments(commRes);
       setApprovals(appRes);
       setRevisions(revRes);
+      setChangeRequests(Array.isArray(crRes) ? crRes : []);
 
       if (layouts.length > 0) {
         const anchorId = layouts[0].id;
-        const compRes = await getLayoutComparison(token, anchorId, weights);
+        const compRes = await getLayoutComparison(token, anchorId, weights, appliedValuation);
         setComparison(compRes);
         const topTwo = layouts.slice(0, 2);
         const details = await Promise.all(
@@ -129,12 +151,13 @@ export function CompareVoteTab({
     } finally {
       setLoading(false);
     }
-  }, [token, projectId, layouts, weights]);
+  }, [token, projectId, layouts, weights, appliedValuation]);
 
   useEffect(() => {
     if (!voteLayoutId && layouts.length > 0) setVoteLayoutId(layouts[0].id);
     if (!commentLayoutId && layouts.length > 0) setCommentLayoutId(layouts[0].id);
-  }, [layouts, voteLayoutId, commentLayoutId]);
+    if (!crLayoutId && layouts.length > 0) setCrLayoutId(layouts[0].id);
+  }, [layouts, voteLayoutId, commentLayoutId, crLayoutId]);
 
   useEffect(() => {
     void loadData();
@@ -143,6 +166,52 @@ export function CompareVoteTab({
   const currentMember = members.find((m) => m.user_id === currentUserId);
   const isApprover = Boolean(currentMember?.is_required_approver);
   const canComment = currentUserRole !== "read_only_viewer";
+  const canRespondChanges =
+    currentUserRole === "project_owner" ||
+    currentUserRole === "surveyor" ||
+    currentUserRole === "professional_editor";
+
+  async function handleSubmitChangeRequest(event: FormEvent) {
+    event.preventDefault();
+    if (!crTitle.trim() || !crDescription.trim()) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await createChangeRequest(token, projectId, {
+        layout_id: crLayoutId || null,
+        category: crCategory,
+        title: crTitle.trim(),
+        description: crDescription.trim(),
+      });
+      setCrTitle("");
+      setCrDescription("");
+      setNotice("Change request submitted with timestamp.");
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to submit change request.");
+    }
+  }
+
+  async function handleRespondChangeRequest(requestId: string, nextStatus: ChangeRequestStatus) {
+    const note = (responseNotes[requestId] ?? "").trim();
+    if (!note) {
+      setError("Enter a response explanation before accepting, declining, or resolving a request.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      await respondToChangeRequest(token, requestId, {
+        status: nextStatus,
+        response_note: note,
+      });
+      setResponseNotes((prev) => ({ ...prev, [requestId]: "" }));
+      setNotice(`Change request marked ${nextStatus} with recorded decision and timestamp.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to record response.");
+    }
+  }
 
   async function handleVote(event: FormEvent) {
     event.preventDefault();
@@ -262,6 +331,85 @@ export function CompareVoteTab({
             </label>
           ))}
         </div>
+
+        {/* Step 10 Optional Reference Valuation Comparison (never fabricated) */}
+        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-semibold text-slate-900">
+                Optional Provisional Valuation Rate (Only When Reliable Data Exists)
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                Leave blank when reliable circle/market rates are unavailable—Smart Division never
+                fabricates land prices.
+              </p>
+            </div>
+            {appliedValuation && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRatePerSqmInput("");
+                  setValuationSourceInput("");
+                  setValuationDateInput("");
+                  setAppliedValuation(undefined);
+                }}
+                className="rounded border border-slate-300 px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+              >
+                Clear Valuation Rate
+              </button>
+            )}
+          </div>
+          <div className="mt-2 grid gap-2 sm:grid-cols-4">
+            <input
+              type="number"
+              min="0"
+              step="any"
+              aria-label="Reference rate per m2"
+              value={ratePerSqmInput}
+              onChange={(e) => setRatePerSqmInput(e.target.value)}
+              placeholder="Rate / m² (e.g. 2500)"
+              className="rounded border border-slate-300 px-2.5 py-1"
+            />
+            <input
+              type="text"
+              aria-label="Valuation rate source"
+              value={valuationSourceInput}
+              onChange={(e) => setValuationSourceInput(e.target.value)}
+              placeholder="Source (e.g. Sub-Registrar Circle Rate)"
+              className="rounded border border-slate-300 px-2.5 py-1 sm:col-span-2"
+            />
+            <div className="flex gap-2">
+              <input
+                type="date"
+                aria-label="Valuation rate date"
+                value={valuationDateInput}
+                onChange={(e) => setValuationDateInput(e.target.value)}
+                className="w-full rounded border border-slate-300 px-2 py-1"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = Number(ratePerSqmInput);
+                  if (!Number.isFinite(parsed) || parsed <= 0 || !valuationSourceInput.trim()) {
+                    setError(
+                      "Enter both a positive rate per m² and its valuation source to compute provisional plot values.",
+                    );
+                    return;
+                  }
+                  setError(null);
+                  setAppliedValuation({
+                    rate_per_sqm: parsed,
+                    valuation_source: valuationSourceInput.trim(),
+                    valuation_date: valuationDateInput || undefined,
+                  });
+                }}
+                className="shrink-0 rounded bg-slate-900 px-3 py-1 font-medium text-white hover:bg-slate-800"
+              >
+                Apply Rate
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Side-by-Side Map & Trade-off Comparison */}
@@ -311,11 +459,21 @@ export function CompareVoteTab({
                         onHighlightOwner={setHighlightedOwnerId}
                       />
                       {sc && (
-                        <div className="grid grid-cols-3 gap-2 rounded-lg bg-white p-2 text-[11px]">
+                        <div className="grid grid-cols-2 gap-2 rounded-lg bg-white p-2 text-[11px] sm:grid-cols-4">
                           <div>
                             <span className="text-slate-500">Soft mean</span>
                             <p className="font-semibold text-slate-900">
                               {String(sc.project_summary.weighted_soft_score_mean)} / 100
+                            </p>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Pref fulfillment</span>
+                            <p className="font-semibold text-indigo-700">
+                              {String(
+                                sc.project_summary.overall_preference_match_mean ??
+                                  sc.project_summary.weighted_soft_score_mean,
+                              )}
+                              %
                             </p>
                           </div>
                           <div>
@@ -328,9 +486,15 @@ export function CompareVoteTab({
                             </p>
                           </div>
                           <div>
-                            <span className="text-slate-500">Avg compactness</span>
+                            <span className="text-slate-500">Valuation</span>
                             <p className="font-semibold text-slate-900">
-                              {String(sc.project_summary.mean_compactness)}
+                              {sc.project_summary.valuation_status === "provisional_rate_applied"
+                                ? `${String(sc.project_summary.valuation_currency ?? "")} ${Number(
+                                    sc.project_summary.min_estimated_value ?? 0,
+                                  ).toLocaleString()}–${Number(
+                                    sc.project_summary.max_estimated_value ?? 0,
+                                  ).toLocaleString()} (Prov.)`
+                                : "Not estimated"}
                             </p>
                           </div>
                         </div>
@@ -357,12 +521,45 @@ export function CompareVoteTab({
                         <span className="font-semibold text-slate-900">
                           {ownerCard.owner_name} — {ownerCard.plot_label} (
                           {formatAreaFromSqm(ownerCard.actual_area_sqm, unitSystem)})
+                          {ownerCard.estimated_value !== null &&
+                            ownerCard.estimated_value !== undefined && (
+                              <span className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-medium text-sky-900">
+                                Est. Value: {ownerCard.valuation_currency ?? ""}{" "}
+                                {ownerCard.estimated_value.toLocaleString()} (
+                                {ownerCard.value_share_pct ?? 0}% share • Provisional)
+                              </span>
+                            )}
                         </span>
                         <span className="text-slate-700">
-                          Weighted soft score: <strong>{ownerCard.weighted_soft_score}</strong> |
-                          Hard status: <strong>{ownerCard.constraint_status}</strong>
+                          Pref match:{" "}
+                          <strong>
+                            {ownerCard.overall_preference_match_pct ?? ownerCard.weighted_soft_score}%
+                          </strong>{" "}
+                          | Soft score: <strong>{ownerCard.weighted_soft_score}</strong> | Hard:{" "}
+                          <strong>{ownerCard.constraint_status}</strong>
                         </span>
                       </div>
+                      {ownerCard.preference_details && ownerCard.preference_details.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {ownerCard.preference_details.map((pd, pIdx) => (
+                            <span
+                              key={`${pd.preference_type}-${pIdx}`}
+                              title={pd.detail}
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                pd.status === "satisfied"
+                                  ? "bg-emerald-100 text-emerald-900"
+                                  : pd.status === "partial"
+                                    ? "bg-amber-100 text-amber-900"
+                                    : pd.status === "missed"
+                                      ? "bg-rose-100 text-rose-900"
+                                      : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              #{pd.priority_rank} {pd.preference_type}: {pd.fit_score}% ({pd.status})
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
                         {ownerCard.criteria.map((crit) => (
                           <li
@@ -387,6 +584,36 @@ export function CompareVoteTab({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Step 10 Scoring Method Explanation & Legal Fairness Safeguard */}
+            {comparison.scorecards[0] && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 space-y-2">
+                <h4 className="font-semibold text-slate-900">
+                  How Fairness Is Scored (Methodology & Legal Safeguard)
+                </h4>
+                <p className="text-[11px] text-slate-600">
+                  Estimated Valuation Status:{" "}
+                  <strong>
+                    {String(
+                      comparison.scorecards[0].project_summary.estimated_value_status ??
+                        "Not estimated — no reliable market dataset supplied",
+                    )}
+                  </strong>
+                </p>
+                {comparison.scorecards[0].scoring_methodology &&
+                  comparison.scorecards[0].scoring_methodology.length > 0 && (
+                    <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+                      {comparison.scorecards[0].scoring_methodology.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-950">
+                  {comparison.scorecards[0].legal_fairness_disclaimer ||
+                    "A mathematical fairness score is a quantitative comparison aid—not proof of legal fairness, equitable partition under property law, or a certified land appraisal."}
+                </p>
               </div>
             )}
           </section>
@@ -513,8 +740,192 @@ export function CompareVoteTab({
               </p>
             </div>
           )}
+
+          {tally.history.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+              <p className="font-semibold text-slate-900">
+                Recorded Review Decisions (User &amp; Timestamp)
+              </p>
+              <ul className="mt-1.5 space-y-1 text-[11px] text-slate-700">
+                {tally.history.map((h) => (
+                  <li key={h.id} className="flex flex-wrap justify-between gap-2">
+                    <span>
+                      <strong>{h.voter_display_name}</strong> — {h.layout_name} (v{h.layout_version}){" "}
+                      <span className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700">
+                        {h.vote_status}
+                      </span>
+                      {h.rationale ? `: "${h.rationale}"` : ""}
+                    </span>
+                    <span className="text-slate-500">
+                      {new Date(h.updated_at).toLocaleString()}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
+
+      {/* Step 12 Structured Requests for Changes & Recorded Responses */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Requests for Changes &amp; Recorded Responses ({changeRequests.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Submit formal revision requests and record timestamped engineering/owner responses.
+            </p>
+          </div>
+          <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-700">
+            Open: {changeRequests.filter((cr) => cr.status === "open").length}
+          </span>
+        </div>
+
+        {canComment && tally?.consensus_status !== "owners_agreed" && (
+          <form
+            onSubmit={(e) => void handleSubmitChangeRequest(e)}
+            className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-4 text-xs"
+          >
+            <input
+              type="text"
+              required
+              aria-label="Change request title"
+              value={crTitle}
+              onChange={(e) => setCrTitle(e.target.value)}
+              placeholder="Request title (e.g. Shift east fence 2 m)"
+              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 sm:col-span-2"
+            />
+            <select
+              aria-label="Change request category"
+              value={crCategory}
+              onChange={(e) => setCrCategory(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-2 py-1.5"
+            >
+              <option value="boundary_adjustment">Boundary adjustment</option>
+              <option value="road_access">Road access / width</option>
+              <option value="area_share">Area / share balance</option>
+              <option value="preference_conflict">Preference conflict</option>
+              <option value="other">Other</option>
+            </select>
+            <select
+              aria-label="Change request layout"
+              value={crLayoutId}
+              onChange={(e) => setCrLayoutId(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-2 py-1.5"
+            >
+              {layouts.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name} (v{l.version})
+                </option>
+              ))}
+            </select>
+            <textarea
+              required
+              rows={2}
+              aria-label="Change request details"
+              value={crDescription}
+              onChange={(e) => setCrDescription(e.target.value)}
+              placeholder="Explain why the change is requested and which owner/feature it affects..."
+              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 sm:col-span-3"
+            />
+            <button
+              type="submit"
+              className="rounded bg-indigo-700 px-3 py-1.5 font-medium text-white hover:bg-indigo-800"
+            >
+              Submit Change Request
+            </button>
+          </form>
+        )}
+
+        {changeRequests.length === 0 ? (
+          <p className="text-xs text-slate-500">No formal change requests submitted yet.</p>
+        ) : (
+          <ul className="space-y-2 text-xs">
+            {changeRequests.map((cr) => (
+              <li
+                key={cr.id}
+                className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">
+                    {cr.title}{" "}
+                    <span className="font-normal text-slate-500">
+                      ({cr.category}
+                      {cr.layout_name ? ` • ${cr.layout_name} v${cr.layout_version ?? "?"}` : ""})
+                    </span>
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      cr.status === "accepted" || cr.status === "resolved"
+                        ? "bg-emerald-100 text-emerald-900"
+                        : cr.status === "declined"
+                          ? "bg-rose-100 text-rose-900"
+                          : "bg-amber-100 text-amber-900"
+                    }`}
+                  >
+                    {cr.status}
+                  </span>
+                </div>
+                <p className="text-slate-700">{cr.description}</p>
+                <p className="text-[11px] text-slate-500">
+                  Requested by {cr.requester_display_name} on{" "}
+                  {new Date(cr.created_at).toLocaleString()}
+                </p>
+
+                {cr.response_note && (
+                  <div className="rounded border border-slate-200 bg-white p-2 text-[11px] text-slate-800">
+                    <strong>Response ({cr.status}):</strong> {cr.response_note}
+                    {cr.responded_by_display_name && (
+                      <span className="ml-2 text-slate-500">
+                        — {cr.responded_by_display_name}{" "}
+                        {cr.responded_at ? `(${new Date(cr.responded_at).toLocaleString()})` : ""}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {canRespondChanges && tally?.consensus_status !== "owners_agreed" && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      aria-label={`Response for ${cr.title}`}
+                      value={responseNotes[cr.id] ?? ""}
+                      onChange={(e) =>
+                        setResponseNotes((prev) => ({ ...prev, [cr.id]: e.target.value }))
+                      }
+                      placeholder="Record official response note..."
+                      className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRespondChangeRequest(cr.id, "accepted")}
+                      className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-800"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRespondChangeRequest(cr.id, "declined")}
+                      className="rounded bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-800"
+                    >
+                      Decline
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRespondChangeRequest(cr.id, "resolved")}
+                      className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900"
+                    >
+                      Mark Resolved
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {/* Comments & Revision History */}
       <section className="grid gap-4 md:grid-cols-2">

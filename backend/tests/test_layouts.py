@@ -340,3 +340,144 @@ def test_irregular_parcel_with_exclusion_and_validator_failure_detection(
     assert by_type["gaps_and_slivers"] == ValidationCheckStatus.FAIL
     assert by_type["area_reconciliation"] == ValidationCheckStatus.FAIL
     assert by_type["road_access"] == ValidationCheckStatus.FAIL
+
+
+def test_step9_preference_aware_placement_and_surveyor_review_flags(client: TestClient) -> None:
+    """Verify Step 9 places Step 3-8 preferences spatially and flags surveyor/regulatory review."""
+    headers, _ = register_and_login(client, email="step9_lead@example.com", display_name="Step9")
+    proj_id = client.post(
+        "/projects",
+        headers=headers,
+        json={
+            "name": "Step 9 Spatial Division",
+            "location": "Survey 42",
+            "allocation_mode": "equal_area",
+            "shared_area_policy": "deduct_shared_first",
+        },
+    ).json()["id"]
+
+    # Unverified manual rectangle (60m x 100m -> triggers unverified boundary review) + east canal
+    parcel_res = client.post(
+        f"/projects/{proj_id}/parcels",
+        headers=headers,
+        json={"name": "Manual 100x60 Block", "length_m": 100.0, "width_m": 60.0},
+    )
+    assert parcel_res.status_code == 201, parcel_res.text
+    parcel_id = parcel_res.json()["id"]
+
+    feat_res = client.post(
+        f"/parcels/{parcel_id}/site-features",
+        headers=headers,
+        json={
+            "notes": "East irrigation canal & boundary track",
+            "features": [
+                {
+                    "feature_type": "water_body",
+                    "label": "East Canal",
+                    "geometry": {"type": "LineString", "coordinates": [[99, 5], [99, 55]]},
+                }
+            ],
+        },
+    )
+    assert feat_res.status_code == 200, feat_res.text
+
+    # Add an active regulatory constraint with review_required severity
+    assert (
+        client.post(
+            f"/projects/{proj_id}/constraints",
+            headers=headers,
+            json={
+                "type": "min_plot_width_m",
+                "parameters_json": {"min_m": 8.0},
+                "severity": "review_required",
+                "enabled": True,
+            },
+        ).status_code
+        == 201
+    )
+
+    owner_west = client.post(
+        f"/projects/{proj_id}/owners", headers=headers, json={"display_name": "WestOwner"}
+    ).json()
+    owner_east = client.post(
+        f"/projects/{proj_id}/owners", headers=headers, json={"display_name": "EastCanalOwner"}
+    ).json()
+
+    assert (
+        client.put(
+            f"/owners/{owner_west['id']}/preferences",
+            headers=headers,
+            json={
+                "preferences": [
+                    {
+                        "preference_type": "preferred_location",
+                        "value_json": {"zone": "west"},
+                        "priority": "must_have",
+                        "priority_rank": 1,
+                        "weight": 5.0,
+                    }
+                ]
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            f"/owners/{owner_east['id']}/preferences",
+            headers=headers,
+            json={
+                "preferences": [
+                    {
+                        "preference_type": "water_access",
+                        "value_json": {"preferred": True},
+                        "priority": "must_have",
+                        "priority_rank": 1,
+                        "weight": 5.0,
+                    },
+                    {
+                        "preference_type": "preferred_location",
+                        "value_json": {"zone": "east"},
+                        "priority": "important",
+                        "priority_rank": 2,
+                        "weight": 4.0,
+                    },
+                ]
+            },
+        ).status_code
+        == 200
+    )
+
+    gen = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=headers,
+        json={
+            "parcel_id": parcel_id,
+            "shared_road_area_sqm": 600.0,
+            "num_alternatives": 3,
+            "preferred_road_side": "south",
+            "seed": 42,
+        },
+    )
+    assert gen.status_code == 201, gen.text
+    cands = gen.json()
+    assert len(cands) >= 2
+
+    # edge_road_south_vertical places WestOwner west and EastCanalOwner east
+    south_lay = cands[0]
+    assert south_lay["status"] == "review_required"
+    assert south_lay["parameters_json"]["preference_aware_assignment"] is True
+    assert south_lay["parameters_json"]["parcel_is_verified"] is False
+
+    review_check = next(
+        c for c in south_lay["validations"] if c["check_type"] == "surveyor_regulatory_review"
+    )
+    assert review_check["status"] == "review_required"
+    assert "unverified" in review_check["details_json"]["message"].lower()
+    assert "water" in review_check["details_json"]["message"].lower()
+
+    # Verify spatial placement: EastCanalOwner centroid x > WestOwner centroid x
+    xs_by_owner = {}
+    for plot in south_lay["plots"]:
+        ring = plot["geometry_geojson"]["geometry"]["coordinates"][0]
+        xs_by_owner[plot["owner_id"]] = sum(pt[0] for pt in ring) / len(ring)
+    assert xs_by_owner[owner_east["id"]] > xs_by_owner[owner_west["id"]]

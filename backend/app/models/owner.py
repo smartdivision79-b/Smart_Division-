@@ -7,7 +7,12 @@ from uuid import uuid4
 from sqlalchemy import JSON, Column, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-from app.models.enums import PreferencePriority, PreferenceSource, PreferenceType
+from app.models.enums import (
+    OwnershipVerificationStatus,
+    PreferencePriority,
+    PreferenceSource,
+    PreferenceType,
+)
 from app.models.user import utc_now
 
 
@@ -24,6 +29,10 @@ class Owner(SQLModel, table=True):
     contact_reference: str | None = Field(default=None, max_length=255)
     ownership_share: float | None = Field(default=None)
     preferred_plot_area_sqm: float | None = Field(default=None)
+    ownership_verification_status: OwnershipVerificationStatus = Field(
+        default=OwnershipVerificationStatus.UNVERIFIED, max_length=40
+    )
+    supporting_record_reference: str | None = Field(default=None, max_length=255)
     status: str = Field(default="active", max_length=32)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -41,8 +50,10 @@ class OwnerPreference(SQLModel, table=True):
     preference_type: PreferenceType = Field(max_length=60)
     value_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     priority: PreferencePriority = Field(default=PreferencePriority.IMPORTANT, max_length=32)
+    priority_rank: int = Field(default=1)
     weight: float = Field(default=1.0)
     is_hard_constraint: bool = Field(default=False)
+    rationale: str = Field(default="", max_length=500)
     source: PreferenceSource = Field(default=PreferenceSource.OWNER_SUBMITTED, max_length=40)
     created_by: str = Field(foreign_key="users.id", max_length=36)
     created_at: datetime = Field(default_factory=utc_now)

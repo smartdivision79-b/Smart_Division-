@@ -19,7 +19,7 @@ from shapely.geometry import shape
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app.core.security import get_current_user, require_project_access
+from app.core.security import TECHNICAL_EDITOR_ROLES, get_current_user, require_project_access
 from app.db.session import get_session
 from app.models.enums import (
     AreaUnit,
@@ -27,7 +27,6 @@ from app.models.enums import (
     LandRegistrationStatus,
     LandShapeType,
     ParcelSourceStatus,
-    ProjectRole,
     ValidationStatus,
 )
 from app.models.parcel import (
@@ -113,6 +112,9 @@ def _reg_to_read(reg: ParcelRegistration | None) -> ParcelRegistrationRead | Non
         irrigation_source=reg.irrigation_source,
         soil_type=reg.soil_type,
         current_land_use=reg.current_land_use,
+        estimated_rate_per_sqm=reg.estimated_rate_per_sqm,
+        valuation_source=reg.valuation_source,
+        valuation_date=reg.valuation_date,
         verification_source=reg.verification_source,
         verification_date=reg.verification_date,
         verification_notes=reg.verification_notes,
@@ -297,6 +299,8 @@ def _apply_registration_fields(
         "irrigation_source",
         "soil_type",
         "current_land_use",
+        "valuation_source",
+        "valuation_date",
         "verification_source",
         "verification_date",
         "verification_notes",
@@ -305,6 +309,12 @@ def _apply_registration_fields(
         val = getattr(data, field)
         if val is not None:
             setattr(reg, field, val)
+
+    if "estimated_rate_per_sqm" in data.model_fields_set:
+        reg.estimated_rate_per_sqm = data.estimated_rate_per_sqm
+        if data.estimated_rate_per_sqm is None:
+            reg.valuation_source = ""
+            reg.valuation_date = None
 
     if data.registration_status is not None:
         reg.registration_status = data.registration_status.value
@@ -427,7 +437,7 @@ def create_parcel(
         session,
         project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     area_sqm = 0.0
@@ -638,7 +648,7 @@ def update_parcel_registration(
         session,
         parcel.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     reg = _get_or_create_registration(session, parcel=parcel, user_id=current_user.id)
@@ -694,7 +704,7 @@ def save_map_boundary_draft(
         session,
         parcel.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     existing_immutable = session.exec(
@@ -844,7 +854,7 @@ async def import_parcel_geojson(
         session,
         parcel.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     existing_immutable = session.exec(
@@ -1065,7 +1075,7 @@ def update_parcel_site_features(
         session,
         parcel.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     if parcel.active_version < 1:
@@ -1178,7 +1188,7 @@ async def upload_parcel_attachment(
         session,
         parcel.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     raw_bytes = await file.read()

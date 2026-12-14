@@ -1,13 +1,12 @@
 """Deterministic geometry-based land subdivision and candidate layout engine."""
 
-import itertools
 import random
 from dataclasses import dataclass
 from typing import Any
 
 from pyproj import CRS, Transformer
 from shapely import affinity
-from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
+from shapely.geometry import MultiPolygon, Point, Polygon, box, mapping, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -23,6 +22,12 @@ from app.services.geometry_crs import LOCAL_METRIC_CRS, WGS84_CRS, _reproject_ge
 from app.services.layout_validator import (
     LayoutValidationSummary,
     validate_layout_geometries,
+)
+from app.services.preference_matching import (
+    PRIORITY_MULTIPLIER,
+    _solve_max_weight_matching,
+    _zone_similarity,
+    _zone_tags_for_point,
 )
 
 ALGORITHM_VERSION = "subdivision-engine-v1.0"
@@ -319,49 +324,174 @@ def _compute_owner_targets(
     ], allocatable_area
 
 
+def _estimate_slot_positions(
+    n: int,
+    *,
+    strategy_key: str,
+    parcel_bounds: tuple[float, float, float, float],
+    has_internal_road: bool,
+) -> list[tuple[float, float, bool, float]]:
+    """Return estimated (cx, cy, is_corner, approx_road_dist_m) for each plot slot 0..n-1."""
+    minx, miny, maxx, maxy = parcel_bounds
+    dx = max(maxx - minx, 1e-6)
+    dy = max(maxy - miny, 1e-6)
+    span_x_ge_y = dx >= dy
+
+    if strategy_key in {"edge_road_south_vertical", "edge_road_north_vertical"}:
+        ry = 0.55 if strategy_key == "edge_road_south_vertical" else 0.45
+        return [
+            (
+                minx + dx * ((idx + 0.5) / n),
+                miny + dy * ry,
+                idx == 0 or idx == n - 1,
+                0.0 if has_internal_road else min(dx, dy) * 0.15,
+            )
+            for idx in range(n)
+        ]
+
+    if strategy_key in {"edge_road_west_horizontal", "edge_road_east_horizontal"}:
+        rx = 0.55 if strategy_key == "edge_road_west_horizontal" else 0.45
+        return [
+            (
+                minx + dx * rx,
+                miny + dy * ((idx + 0.5) / n),
+                idx == 0 or idx == n - 1,
+                0.0 if has_internal_road else min(dx, dy) * 0.15,
+            )
+            for idx in range(n)
+        ]
+
+    split_idx = max(1, n // 2)
+    second_count = max(1, n - split_idx)
+    if strategy_key == "central_spine_opposing" and span_x_ge_y:
+        out: list[tuple[float, float, bool, float]] = []
+        for idx in range(split_idx):
+            out.append(
+                (
+                    minx + dx * ((idx + 0.5) / split_idx),
+                    miny + dy * 0.25,
+                    idx == 0 or idx == split_idx - 1,
+                    0.0,
+                )
+            )
+        for off in range(second_count):
+            out.append(
+                (
+                    minx + dx * ((off + 0.5) / second_count),
+                    miny + dy * 0.75,
+                    off == 0 or off == second_count - 1,
+                    0.0,
+                )
+            )
+        return out
+
+    # central_spine vertical OR vertical_spine_opposing
+    out = []
+    for idx in range(split_idx):
+        out.append(
+            (
+                minx + dx * 0.25,
+                miny + dy * ((idx + 0.5) / split_idx),
+                idx == 0 or idx == split_idx - 1,
+                0.0,
+            )
+        )
+    for off in range(second_count):
+        out.append(
+            (
+                minx + dx * 0.75,
+                miny + dy * ((off + 0.5) / second_count),
+                off == 0 or off == second_count - 1,
+                0.0,
+            )
+        )
+    return out
+
+
 def _order_owners_for_slots(
     owner_targets: list[tuple[dict[str, Any], float]],
     prefs_by_owner: dict[str, list[dict[str, Any]]],
     *,
     seed: int,
     variant_index: int,
+    strategy_key: str,
+    parcel_bounds: tuple[float, float, float, float],
+    water_union: BaseGeometry | None,
+    has_internal_road: bool,
 ) -> list[tuple[dict[str, Any], float]]:
-    """Deterministically order owners to place corner/road/privacy preferences smartly."""
+    """Solve deterministic Step 3-9 Hungarian owner-to-slot placement for this strategy."""
     n = len(owner_targets)
     if n <= 1:
         return list(owner_targets)
 
-    def _score_assignment(perm: tuple[tuple[dict[str, Any], float], ...]) -> float:
-        score = 0.0
-        for idx, (owner, _) in enumerate(perm):
-            is_end = idx == 0 or idx == n - 1
-            for pref in prefs_by_owner.get(owner["id"], []):
-                ptype = pref.get("preference_type")
-                w = float(pref.get("weight", 1.0))
-                prio_mult = 3.0 if pref.get("priority") == "must_have" else 1.5
-                if ptype == PreferenceType.CORNER_PLOT.value:
-                    score += (w * prio_mult) if is_end else -(w * 0.5)
-                elif ptype == PreferenceType.PRIVACY.value:
-                    # Prefer quiet end or inner edge furthest from index 0
-                    score += w * (idx / max(1, n - 1))
-                elif ptype == PreferenceType.ROAD_ACCESS.value:
-                    score += w * prio_mult
-        return score
-
-    if n <= 6:
-        perms = list(itertools.permutations(owner_targets))
-        scored = sorted(perms, key=_score_assignment, reverse=True)
-        # Deterministic pick shifted slightly by variant_index & seed if multiple top ties exist
-        rng = random.Random(seed + variant_index * 17)
-        top_score = _score_assignment(scored[0])
-        top_candidates = [p for p in scored if abs(_score_assignment(p) - top_score) < 1e-6]
-        return list(rng.choice(top_candidates))
-
-    # For >6 owners, deterministic heuristic sort
+    slots = _estimate_slot_positions(
+        n,
+        strategy_key=strategy_key,
+        parcel_bounds=parcel_bounds,
+        has_internal_road=has_internal_road,
+    )
     rng = random.Random(seed + variant_index * 17)
-    items = list(owner_targets)
-    rng.shuffle(items)
-    return items
+    util_matrix: list[list[float]] = []
+
+    for i, (owner, _) in enumerate(owner_targets):
+        row: list[float] = []
+        prefs = prefs_by_owner.get(owner["id"], [])
+        for j, (sx, sy, is_end, road_dist) in enumerate(slots):
+            slot_tags = _zone_tags_for_point(sx, sy, parcel_bounds)
+            water_dist = (
+                float(Point(sx, sy).distance(water_union)) if water_union is not None else None
+            )
+            score = 0.0
+            for pref in prefs:
+                ptype = pref.get("preference_type")
+                pval = pref.get("value_json") or {}
+                w = max(0.2, float(pref.get("weight", 1.0)))
+                prio_val = str(pref.get("priority", PreferencePriority.IMPORTANT.value))
+                try:
+                    prio_enum = PreferencePriority(prio_val)
+                except ValueError:
+                    prio_enum = PreferencePriority.IMPORTANT
+                prio_mult = PRIORITY_MULTIPLIER.get(prio_enum, 2.0)
+                rank = max(1, int(pref.get("priority_rank", 1)))
+                rank_boost = max(0.55, 1.5 - 0.1 * (rank - 1))
+                eff_w = w * prio_mult * rank_boost
+
+                if ptype == PreferenceType.PREFERRED_LOCATION.value:
+                    zone_req = str(pval.get("zone") or pval.get("detail") or "")
+                    score += eff_w * _zone_similarity(zone_req, slot_tags)
+                elif (
+                    ptype == PreferenceType.WATER_ACCESS.value
+                    and bool(pval.get("preferred", True))
+                    and water_dist is not None
+                ):
+                    score += eff_w * max(0.1, 1.0 - water_dist / 120.0)
+                elif ptype == PreferenceType.DISTANCE_FROM_ROAD_M.value:
+                    max_d = pval.get("max_m")
+                    min_d = pval.get("min_m")
+                    if max_d is not None and road_dist <= float(max_d):
+                        score += eff_w
+                    elif min_d is not None and road_dist >= float(min_d):
+                        score += eff_w
+                elif ptype == PreferenceType.CORNER_PLOT.value:
+                    want_corner = bool(pval.get("preferred", True))
+                    score += eff_w if is_end == want_corner else -(eff_w * 0.35)
+                elif ptype == PreferenceType.PRIVACY.value:
+                    score += eff_w * ((j / max(1, n - 1)) * 0.7 + (0.0 if is_end else 0.3))
+                elif ptype == PreferenceType.AGRICULTURAL_USE.value:
+                    score += eff_w * (1.0 if not is_end or n <= 2 else 0.75)
+                elif ptype == PreferenceType.ROAD_ACCESS.value:
+                    score += eff_w * (1.0 if road_dist <= 0.1 else 0.3)
+
+            # Tiny deterministic tie-breaker so identical utilities vary stably with seed
+            score += rng.uniform(0.0, 1e-4) + (i * 0.0)
+            row.append(score)
+        util_matrix.append(row)
+
+    assign_owner_to_slot = _solve_max_weight_matching(util_matrix)
+    slot_to_owner: dict[int, int] = {
+        slot_j: owner_i for owner_i, slot_j in assign_owner_to_slot.items()
+    }
+    return [owner_targets[slot_to_owner[slot_j]] for slot_j in range(n)]
 
 
 def _slice_zone_into_plots(
@@ -438,6 +568,8 @@ def generate_candidate_layouts(
     num_alternatives: int = 3,
     area_tolerance_pct: float = 0.5,
     preferred_road_side: str | None = None,
+    parcel_is_verified: bool = True,
+    parcel_validation_status: str | None = None,
 ) -> list[GeneratedCandidateLayout]:
     """Generate genuinely distinct, deterministic candidate subdivision layouts."""
     if not owners:
@@ -465,9 +597,12 @@ def generate_candidate_layouts(
     # Extract site feature exclusions and existing roads
     exclusion_specs: list[tuple[str, BaseGeometry]] = []
     existing_road_geoms: list[BaseGeometry] = []
+    water_geoms_all: list[BaseGeometry] = []
     for sf in site_features:
         ftype = sf.get("feature_type")
         sf_geom = shape(sf["projected_geometry"])
+        if ftype == SiteFeatureType.WATER_BODY.value:
+            water_geoms_all.append(sf_geom)
         inside = sf_geom.intersection(parcel_geom)
         if inside.is_empty or inside.area <= 0.1:
             continue
@@ -484,6 +619,11 @@ def generate_candidate_layouts(
             SiteFeatureType.BUILDING.value,
         }:
             exclusion_specs.append((str(ftype), inside))
+
+    water_union = unary_union(water_geoms_all) if water_geoms_all else None
+    has_unverified_owners = any(
+        o.get("ownership_verification_status") == "unverified" for o in owners
+    )
 
     # Determine shared road reserve area from explicit param or project constraints
     reserve_area = shared_road_area_sqm
@@ -594,7 +734,14 @@ def generate_candidate_layouts(
             break
 
         ordered = _order_owners_for_slots(
-            owner_targets, prefs_by_owner, seed=seed, variant_index=idx
+            owner_targets,
+            prefs_by_owner,
+            seed=seed,
+            variant_index=idx,
+            strategy_key=strategy_key,
+            parcel_bounds=parcel_geom.bounds,
+            water_union=water_union,
+            has_internal_road=additional_road_area > 0.5 or bool(existing_road_geoms),
         )
         roads: list[GeneratedRoadSpec] = [
             GeneratedRoadSpec(
@@ -816,6 +963,10 @@ def generate_candidate_layouts(
             constraints=constraints,
             owner_preferences_by_owner=prefs_by_owner,
             area_tolerance_pct=area_tolerance_pct,
+            parcel_is_verified=parcel_is_verified,
+            parcel_validation_status=parcel_validation_status,
+            has_unverified_owners=has_unverified_owners,
+            water_body_present=water_union is not None,
         )
 
         candidates.append(
@@ -834,6 +985,9 @@ def generate_candidate_layouts(
                     "road_width_m": road_width_m,
                     "area_tolerance_pct": area_tolerance_pct,
                     "owner_order": [p.owner_id for p in plots],
+                    "preference_aware_assignment": True,
+                    "parcel_is_verified": parcel_is_verified,
+                    "water_feature_count": len(water_geoms_all),
                 },
                 plots=plots,
                 roads=roads,

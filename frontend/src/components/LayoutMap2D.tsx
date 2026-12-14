@@ -1,7 +1,11 @@
 import { useMemo, useRef, useState, type PointerEvent } from "react";
-import type { LayoutDetail, PlotGeometryInput, UnitSystem } from "../types/api";
+import type { LayoutDetail, PlotGeometryInput, SiteFeature, UnitSystem } from "../types/api";
 import { extractPolygons, type Ring } from "../utils/geometryDraft";
-import { formatAreaFromSqm, formatLengthFromMeters } from "../utils/units";
+import {
+  formatAreaFromSqm,
+  formatLengthFromMeters,
+  SITE_FEATURE_COLORS,
+} from "../utils/units";
 
 interface LayoutMap2DProps {
   layout: LayoutDetail;
@@ -61,6 +65,7 @@ export function LayoutMap2D({
   const [showPlots, setShowPlots] = useState(true);
   const [showRoads, setShowRoads] = useState(true);
   const [showShared, setShowShared] = useState(true);
+  const [showSiteFeatures, setShowSiteFeatures] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [showDimensions, setShowDimensions] = useState(editMode);
 
@@ -184,7 +189,65 @@ export function LayoutMap2D({
       path: polysToPath(extractPolygons(s.geometry_geojson)),
     }));
 
-    return { viewW, viewH, parcelPath, plots, roads, shared, fromSvg };
+    const siteFeatures = (layout.parcel_site_features ?? []).map((feat: SiteFeature) => {
+      const geom = feat.projected_geometry;
+      const gType = geom?.type as string | undefined;
+      const color = SITE_FEATURE_COLORS[feat.feature_type] ?? "#475569";
+
+      if (gType === "Polygon" || gType === "MultiPolygon") {
+        return {
+          kind: "path" as const,
+          id: feat.id,
+          label: feat.label,
+          featureType: feat.feature_type,
+          d: polysToPath(extractPolygons(geom)),
+          color,
+          fill: true,
+        };
+      }
+      if (gType === "LineString") {
+        const coords = (geom.coordinates as number[][] | undefined) ?? [];
+        const d = coords
+          .map(([x, y], idx) => {
+            const [sx, sy] = toSvg(x, y);
+            return `${idx === 0 ? "M" : "L"}${sx.toFixed(2)},${sy.toFixed(2)}`;
+          })
+          .join(" ");
+        return {
+          kind: "path" as const,
+          id: feat.id,
+          label: feat.label,
+          featureType: feat.feature_type,
+          d,
+          color,
+          fill: false,
+        };
+      }
+      if (gType === "Point") {
+        const coords = (geom.coordinates as number[] | undefined) ?? [0, 0];
+        const [sx, sy] = toSvg(coords[0] ?? 0, coords[1] ?? 0);
+        return {
+          kind: "point" as const,
+          id: feat.id,
+          label: feat.label,
+          featureType: feat.feature_type,
+          cx: sx,
+          cy: sy,
+          color,
+        };
+      }
+      return {
+        kind: "path" as const,
+        id: feat.id,
+        label: feat.label,
+        featureType: feat.feature_type,
+        d: "",
+        color,
+        fill: false,
+      };
+    });
+
+    return { viewW, viewH, parcelPath, plots, roads, shared, siteFeatures, fromSvg };
   }, [layout, effectivePlots, snapGridM]);
 
   function handleSvgPointerMove(event: PointerEvent<SVGSVGElement>) {
@@ -232,6 +295,14 @@ export function LayoutMap2D({
               onChange={(e) => setShowShared(e.target.checked)}
             />
             Shared / Exclusions ({layout.shared_areas.length})
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={showSiteFeatures}
+              onChange={(e) => setShowSiteFeatures(e.target.checked)}
+            />
+            Water &amp; Site Layers ({layout.parcel_site_features?.length ?? 0})
           </label>
           <label className="flex items-center gap-1.5">
             <input
@@ -418,10 +489,59 @@ export function LayoutMap2D({
                   strokeWidth={1.2}
                 />
               ))}
+
+            {/* Reliable Parcel Map Layers (Water bodies, existing roads, buildings, trees) */}
+            {showSiteFeatures &&
+              svgData.siteFeatures.map((feat) =>
+                feat.kind === "point" ? (
+                  <g key={feat.id}>
+                    <circle
+                      cx={feat.cx}
+                      cy={feat.cy}
+                      r={5}
+                      fill={feat.color}
+                      stroke="#ffffff"
+                      strokeWidth={1.5}
+                    >
+                      <title>{feat.label}</title>
+                    </circle>
+                    {showLabels && (
+                      <text
+                        x={feat.cx}
+                        y={feat.cy - 8}
+                        fontSize={8.5}
+                        fontWeight={600}
+                        textAnchor="middle"
+                        fill={feat.color}
+                      >
+                        {feat.label}
+                      </text>
+                    )}
+                  </g>
+                ) : (
+                  <path
+                    key={feat.id}
+                    d={feat.d}
+                    fill={feat.fill ? feat.color : "none"}
+                    fillOpacity={feat.fill ? 0.3 : 0}
+                    stroke={feat.color}
+                    strokeWidth={feat.fill ? 1.5 : 2.5}
+                  >
+                    <title>{feat.label}</title>
+                  </path>
+                ),
+              )}
           </svg>
         </div>
       ) : (
         <div className="p-6 text-center text-xs text-slate-500">No layout geometry found.</div>
+      )}
+
+      {(layout.parcel_site_features?.length ?? 0) === 0 && (
+        <p className="text-[11px] text-slate-500">
+          No water features or external site layers recorded for this parcel yet; only parcel,
+          plot, road, and shared-reserve geometry layers are shown.
+        </p>
       )}
 
       {/* Owner highlight pills */}

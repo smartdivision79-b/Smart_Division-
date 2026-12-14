@@ -82,6 +82,10 @@ def validate_layout_geometries(
     constraints: list[dict[str, Any]],
     owner_preferences_by_owner: dict[str, list[dict[str, Any]]],
     area_tolerance_pct: float = 0.5,
+    parcel_is_verified: bool = True,
+    parcel_validation_status: str | None = None,
+    has_unverified_owners: bool = False,
+    water_body_present: bool = False,
 ) -> LayoutValidationSummary:
     """Run all mandatory blueprint Section 9.3 validation checks from actual geometry."""
     checks: list[ValidationCheckResult] = []
@@ -467,6 +471,75 @@ def validate_layout_geometries(
                     "All hard project and owner constraints passed."
                     if not hard_violations
                     else f"Hard constraint failures: {'; '.join(hard_violations)}"
+                ),
+            },
+        )
+    )
+
+    # 8. Step 9 Surveyor & regulatory review flags
+    review_reasons: list[str] = []
+    advisories: list[str] = []
+    if not parcel_is_verified or parcel_validation_status == "review_required":
+        review_reasons.append(
+            "Source parcel boundary is unverified/provisional; a qualified surveyor must verify "
+            "dimensions and coordinates before legal division."
+        )
+
+    narrow_or_irregular = [
+        item["plot_label"]
+        for item in safe_plots
+        if plot_metrics[item["key"]].min_width_m < 6.0
+        or plot_metrics[item["key"]].compactness < 0.35
+    ]
+    if narrow_or_irregular:
+        review_reasons.append(
+            f"Narrow or irregular geometry on {', '.join(narrow_or_irregular)} "
+            "(< 6.0 m min width or < 0.35 compactness) needs surveyor & building setback check."
+        )
+
+    reg_constraints = [
+        c.get("type", "rule")
+        for c in constraints
+        if c.get("enabled", True) and c.get("severity") == ConstraintSeverity.REVIEW_REQUIRED.value
+    ]
+    if reg_constraints:
+        review_reasons.append(
+            f"Active regulatory / planning constraints ({', '.join(reg_constraints)}) require "
+            "municipal or authority sign-off."
+        )
+
+    if water_body_present:
+        review_reasons.append(
+            "Mapped water feature(s) exist on or adjacent to parcel; verify statutory riparian "
+            "setbacks and drainage easements with a qualified surveyor."
+        )
+
+    if has_unverified_owners:
+        advisories.append(
+            "One or more co-owner records are still unverified against title deeds; confirm "
+            "ownership records before legal execution."
+        )
+
+    checks.append(
+        ValidationCheckResult(
+            check_type="surveyor_regulatory_review",
+            status=(
+                ValidationCheckStatus.REVIEW_REQUIRED
+                if review_reasons
+                else ValidationCheckStatus.PASS
+            ),
+            severity=ConstraintSeverity.REVIEW_REQUIRED,
+            details={
+                "review_reasons": review_reasons,
+                "advisories": advisories,
+                "parcel_is_verified": parcel_is_verified,
+                "message": (
+                    "; ".join(review_reasons)
+                    if review_reasons
+                    else (
+                        "Automated surveyor-geometry and regulatory screening passed "
+                        "(official survey and legal title review still required externally)."
+                    )
                 ),
             },
         )

@@ -74,7 +74,15 @@ Configure runtime behavior via `.env` at the repository root (template in [.env.
 
 ---
 
-## 5. Backup & Restore Procedure
+## 5. Render Blueprint Deployment
+
+The repository includes a root-level `render.yaml` Blueprint for a demo deployment with a FastAPI service, React static site, and Render Postgres database. In Render, create a Blueprint, connect this repository, and apply the configuration. The API build installs the backend from `backend/pyproject.toml`, applies Alembic migrations at startup, and exposes `/health` for health checks. The frontend API URL and backend CORS origin are wired to the two Render service URLs.
+
+The Blueprint uses free plans for a no-cost trial. Free web services have an ephemeral filesystem, so uploaded survey and export files can disappear on restart or deploy. The free Postgres plan is temporary and is not suitable for durable production data. For production, use a paid Postgres plan and attach a persistent disk to the API service, setting `STORAGE_DIR` to the disk mount path; configure backups for both.
+
+---
+
+## 6. Backup & Restore Procedure
 
 Both **PostgreSQL (or SQLite)** AND the **`STORAGE_DIR/` private file tree** must be backed up together on the same schedule, because `survey_documents`, `documents`, and `rule_sources` rows store metadata referencing `storage_key` blobs with SHA-256 checksums.
 

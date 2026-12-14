@@ -128,12 +128,17 @@ export const PROJECT_STATUS_META: Record<
 };
 
 export const ROLE_LABELS: Record<ProjectRole, string> = {
-  project_owner: "Project Owner / Admin",
-  participant: "Participant / Landowner",
+  project_owner: "Administrator (Project Owner)",
+  participant: "Co-Owner (Participant)",
+  surveyor: "Surveyor",
   professional_editor: "Professional Editor",
   reviewer: "Reviewer",
-  read_only_viewer: "Read-only Viewer",
+  read_only_viewer: "Viewer (Read-Only)",
 };
+
+export function isTechnicalEditorRole(role: ProjectRole): boolean {
+  return role === "project_owner" || role === "surveyor" || role === "professional_editor";
+}
 
 export const ALLOCATION_MODE_LABELS: Record<AllocationMode, string> = {
   equal_area: "Equal area",
@@ -149,10 +154,14 @@ export const SHARED_POLICY_LABELS: Record<SharedAreaPolicy, string> = {
 
 export const PREFERENCE_TYPE_LABELS: Record<PreferenceType, string> = {
   target_area_sqm: "Target area (m²)",
+  preferred_location: "Preferred parcel location / zone",
   road_access: "Road access",
   frontage_min_m: "Minimum frontage (m)",
   corner_plot: "Corner plot",
-  preferred_shape: "Preferred shape",
+  preferred_shape: "Preferred plot shape",
+  water_access: "Water access",
+  agricultural_use: "Agricultural use",
+  distance_from_road_m: "Distance from road (m)",
   privacy: "Privacy",
   sunlight_orientation: "Sunlight / orientation",
   amenity_proximity: "Proximity to amenities",

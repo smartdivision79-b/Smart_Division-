@@ -3,6 +3,7 @@ import {
   ApiError,
   generateLayouts,
   getLayoutDetail,
+  getPreferenceMatching,
   validateLayout,
 } from "../../api/client";
 import type {
@@ -12,6 +13,7 @@ import type {
   LayoutSummary,
   Parcel,
   PlotGeometryInput,
+  PreferenceMatchingReport,
   ProjectRole,
   SharedAreaPolicy,
   UnitSystem,
@@ -20,6 +22,7 @@ import {
   ALLOCATION_MODE_LABELS,
   formatAreaFromSqm,
   formatLengthFromMeters,
+  isTechnicalEditorRole,
   SHARED_POLICY_LABELS,
 } from "../../utils/units";
 import {
@@ -63,8 +66,7 @@ export function LayoutsTab({
   layouts,
   onRefresh,
 }: LayoutsTabProps) {
-  const canGenerate =
-    currentUserRole === "project_owner" || currentUserRole === "professional_editor";
+  const canGenerate = isTechnicalEditorRole(currentUserRole);
 
   const usableParcels = parcels.filter((p) => p.active_version >= 1);
   const [selectedParcelId, setSelectedParcelId] = useState(usableParcels[0]?.id ?? "");
@@ -76,6 +78,8 @@ export function LayoutsTab({
 
   const [generating, setGenerating] = useState(false);
   const [validating, setValidating] = useState(false);
+  const [matchingReport, setMatchingReport] = useState<PreferenceMatchingReport | null>(null);
+  const [matchingLoading, setMatchingLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infeasibility, setInfeasibility] = useState<Record<string, unknown> | null>(null);
 
@@ -177,6 +181,22 @@ export function LayoutsTab({
       setError(err instanceof Error ? err.message : "Validation failed.");
     } finally {
       setValidating(false);
+    }
+  }
+
+  async function handleRunPreferenceMatching(useAi = false) {
+    setMatchingLoading(true);
+    setError(null);
+    try {
+      const report = await getPreferenceMatching(token, projectId, {
+        layoutId: selectedLayoutId || undefined,
+        useAi,
+      });
+      setMatchingReport(report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not run preference matching.");
+    } finally {
+      setMatchingLoading(false);
     }
   }
 
@@ -377,6 +397,22 @@ export function LayoutsTab({
           ) : (
             detail && (
               <div className="space-y-4">
+                {(detail.status === "review_required" ||
+                  detail.validations.some((v) => v.status === "review_required")) && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                    <p className="font-semibold">
+                      Surveyor / Regulatory Review Required (Step 9 Safeguard)
+                    </p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-amber-900">
+                      {detail.validations
+                        .filter((v) => v.status === "review_required")
+                        .map((v) => (
+                          <li key={v.id}>{String(v.details_json.message ?? v.check_type)}</li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+
                 <LayoutMap2D
                   layout={detail}
                   unitSystem={unitSystem}
@@ -541,6 +577,156 @@ export function LayoutsTab({
           )}
         </div>
       )}
+
+      {/* Step 8: AI & Constraint-Optimization Owner Preference Matching Engine */}
+      <section className="rounded-xl border border-indigo-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              AI Owner Preference Matching &amp; Trade-Off Engine
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Matches owner priorities against plot &amp; land characteristics using optimal solver
+              assignment, flags conflict trade-offs, and highlights uncertainty.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={matchingLoading}
+              onClick={() => void handleRunPreferenceMatching(false)}
+              className="rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-800 disabled:opacity-60"
+            >
+              {matchingLoading ? "Matching..." : "Match Owner Preferences"}
+            </button>
+            <button
+              type="button"
+              disabled={matchingLoading}
+              onClick={() => void handleRunPreferenceMatching(true)}
+              className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-900 hover:bg-indigo-100 disabled:opacity-60"
+            >
+              Match + AI Summary
+            </button>
+          </div>
+        </div>
+
+        {matchingReport && (
+          <div className="mt-4 space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 font-medium text-indigo-900">
+                Solver: {matchingReport.solver_name}
+              </span>
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-700">
+                Mode: {matchingReport.mode}
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-medium ${
+                  matchingReport.parcel_is_verified_geometry
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {matchingReport.parcel_is_verified_geometry
+                  ? "Verified Parcel Geometry"
+                  : "Provisional Unverified Geometry"}
+              </span>
+            </div>
+
+            {matchingReport.layout_rankings.length > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                <h4 className="font-semibold text-slate-900">
+                  Candidate Layout Preference Match Rankings
+                </h4>
+                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                  {matchingReport.layout_rankings.map((rank, idx) => (
+                    <div
+                      key={rank.layout_id}
+                      className="rounded border border-slate-200 bg-white p-2.5"
+                    >
+                      <p className="font-semibold text-slate-900">
+                        #{idx + 1} {rank.layout_name}
+                      </p>
+                      <p className="mt-0.5 text-slate-600">
+                        Current: <strong>{rank.current_mean_fit_score.toFixed(1)}%</strong> •
+                        Solver Optimal:{" "}
+                        <strong className="text-indigo-700">
+                          {rank.optimized_mean_fit_score.toFixed(1)}%
+                        </strong>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Essential misses: {rank.total_hard_violations}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-3 md:grid-cols-2">
+              {matchingReport.owner_matches.map((om) => (
+                <div
+                  key={om.owner_id}
+                  className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{om.owner_name}</span>
+                    <span className="rounded bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-900">
+                      Best Match: {om.recommended_plot_label} ({om.recommended_fit_score.toFixed(1)}%)
+                    </span>
+                  </div>
+                  {om.current_assigned_plot_label && om.current_fit_score !== null && (
+                    <p className="mt-1 text-[11px] text-slate-600">
+                      Current plot: {om.current_assigned_plot_label} ({om.current_fit_score.toFixed(1)}%)
+                    </p>
+                  )}
+                  {om.primary_reasons.length > 0 && (
+                    <ul className="mt-2 list-disc space-y-0.5 pl-4 text-slate-700">
+                      {om.primary_reasons.map((r, rIdx) => (
+                        <li key={rIdx}>{r}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {om.uncertainty_notes.length > 0 && (
+                    <p className="mt-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                      Uncertainty: {om.uncertainty_notes.join(" ")}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {matchingReport.trade_offs.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs">
+                <h4 className="font-semibold text-amber-950">Conflict Trade-Offs</h4>
+                <ul className="mt-1.5 space-y-1 text-amber-900">
+                  {matchingReport.trade_offs.map((t, idx) => (
+                    <li key={idx}>
+                      <strong>{t.title}:</strong> {t.trade_off_summary}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {matchingReport.ai_narrative && (
+              <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-slate-800">
+                <h4 className="font-semibold text-sky-950">
+                  AI Trade-Off Summary ({matchingReport.ai_provider})
+                </h4>
+                <p className="mt-1 whitespace-pre-line">{matchingReport.ai_narrative}</p>
+              </div>
+            )}
+
+            {matchingReport.uncertainty_flags.length > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-slate-100 p-3 text-[11px] text-slate-700">
+                <strong>Provisional Uncertainty Flags:</strong>{" "}
+                {matchingReport.uncertainty_flags.join(" • ")}
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500">{matchingReport.disclaimer}</p>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

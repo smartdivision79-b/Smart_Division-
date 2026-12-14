@@ -70,6 +70,7 @@ export function LayoutEditorPanel({
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
 
   const [revisions, setRevisions] = useState<RevisionItem[]>([]);
+  const [compareRevId, setCompareRevId] = useState<string>("");
   const [documents, setDocuments] = useState<DocumentExportItem[]>([]);
   const [exportingFormat, setExportingFormat] = useState<"pdf" | "dxf" | null>(null);
   const [restoringRevId, setRestoringRevId] = useState<string | null>(null);
@@ -590,6 +591,82 @@ export function LayoutEditorPanel({
                     ))}
                   </ul>
                 )}
+
+                {/* Step 11 Division Impact Simulator: affected owners and preferences */}
+                {preview.owner_impacts && preview.owner_impacts.length > 0 && (
+                  <div className="mt-2 space-y-2 rounded-lg border border-indigo-200 bg-white p-2.5">
+                    <p className="font-semibold text-indigo-950">
+                      Affected Owners &amp; Preferences (Impact Simulator)
+                    </p>
+                    {preview.impact_summary && preview.impact_summary.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-indigo-900">
+                        {preview.impact_summary.map((line) => (
+                          <li key={line}>{line}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {preview.owner_impacts.map((imp, impIdx) => (
+                        <div
+                          key={`${imp.owner_id ?? "unassigned"}-${impIdx}`}
+                          className="rounded border border-slate-200 bg-slate-50 p-2 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between font-semibold text-slate-900">
+                            <span>
+                              {imp.owner_name} ({imp.plot_label})
+                            </span>
+                            <span
+                              className={
+                                imp.preference_score_delta > 0.5
+                                  ? "text-emerald-700"
+                                  : imp.preference_score_delta < -0.5
+                                    ? "text-rose-700"
+                                    : "text-slate-600"
+                              }
+                            >
+                              Fit {imp.preference_score_after.toFixed(1)}% (
+                              {imp.preference_score_delta >= 0 ? "+" : ""}
+                              {imp.preference_score_delta.toFixed(1)})
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-slate-600">
+                            Area {imp.area_delta_sqm >= 0 ? "+" : ""}
+                            {imp.area_delta_sqm.toFixed(1)} m² • Frontage{" "}
+                            {imp.frontage_delta_m >= 0 ? "+" : ""}
+                            {imp.frontage_delta_m.toFixed(1)} m
+                            {imp.estimated_value_delta !== null &&
+                            imp.estimated_value_delta !== undefined
+                              ? ` • Est. Value ${imp.valuation_currency ?? ""} ${
+                                  imp.estimated_value_delta >= 0 ? "+" : ""
+                                }${imp.estimated_value_delta.toLocaleString()}`
+                              : ""}
+                          </p>
+                          {imp.affected_preferences.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {imp.affected_preferences.map((ap, apIdx) => (
+                                <span
+                                  key={`${ap.preference_type}-${apIdx}`}
+                                  title={ap.detail}
+                                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                                    ap.impact_status === "improved"
+                                      ? "bg-emerald-100 text-emerald-900"
+                                      : ap.impact_status === "worsened"
+                                        ? "bg-rose-100 text-rose-900"
+                                        : "bg-slate-200 text-slate-700"
+                                  }`}
+                                >
+                                  #{ap.priority_rank} {ap.preference_type}: {ap.impact_status} (
+                                  {ap.delta_score >= 0 ? "+" : ""}
+                                  {ap.delta_score})
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -618,9 +695,64 @@ export function LayoutEditorPanel({
 
       {/* Layout Revisions & Restore */}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <h4 className="text-sm font-semibold text-slate-900">
-          Layout Version Revisions ({revisions.length})
-        </h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold text-slate-900">
+            Layout Version Revisions ({revisions.length})
+          </h4>
+          {revisions.length > 0 && (
+            <select
+              aria-label="Compare earlier revision"
+              value={compareRevId}
+              onChange={(e) => setCompareRevId(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+            >
+              <option value="">Compare earlier snapshot vs current v{layout.version}...</option>
+              {revisions.map((r) => (
+                <option key={r.id} value={r.id}>
+                  Rev #{r.revision_number} — {r.summary}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        {compareRevId &&
+          (() => {
+            const snapRev = revisions.find((r) => r.id === compareRevId);
+            const snapPlots = Array.isArray(snapRev?.snapshot_ref?.plots)
+              ? (snapRev.snapshot_ref.plots as Array<Record<string, unknown>>)
+              : [];
+            return snapRev ? (
+              <div className="mt-2 rounded-lg border border-sky-200 bg-sky-50 p-2.5 text-xs text-sky-950">
+                <p className="font-semibold">
+                  Revision #{snapRev.revision_number} vs Current v{layout.version}
+                </p>
+                <div className="mt-1 grid gap-1.5 sm:grid-cols-2">
+                  {layout.plots.map((cur) => {
+                    const prevPlot =
+                      snapPlots.find((sp) => sp.plot_id === cur.id) ??
+                      snapPlots.find((sp) => sp.owner_id === cur.owner_id);
+                    const prevArea = prevPlot ? Number(prevPlot.actual_area ?? 0) : null;
+                    const diffArea = prevArea !== null ? cur.actual_area - prevArea : null;
+                    return (
+                      <div key={cur.id} className="rounded bg-white px-2 py-1 text-[11px]">
+                        <strong>{cur.plot_label}</strong>: Current{" "}
+                        {formatAreaFromSqm(cur.actual_area, unitSystem)}
+                        {prevArea !== null && (
+                          <>
+                            {" "}
+                            vs Rev #{snapRev.revision_number}{" "}
+                            {formatAreaFromSqm(prevArea, unitSystem)} (
+                            {diffArea !== null && diffArea >= 0 ? "+" : ""}
+                            {diffArea?.toFixed(1)} m²)
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null;
+          })()}
         {revisions.length === 0 ? (
           <p className="mt-1 text-xs text-slate-500">No revisions recorded yet.</p>
         ) : (

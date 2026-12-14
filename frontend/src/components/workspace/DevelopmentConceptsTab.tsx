@@ -17,6 +17,7 @@ import type {
   UnitSystem,
 } from "../../types/api";
 import { DigitalTwin3D } from "../DigitalTwin3D";
+import { isTechnicalEditorRole } from "../../utils/units";
 
 interface DevelopmentConceptsTabProps {
   token: string;
@@ -36,11 +37,8 @@ export function DevelopmentConceptsTab({
   layouts,
 }: DevelopmentConceptsTabProps) {
   const canPlaceOrCost =
-    currentUserRole === "project_owner" ||
-    currentUserRole === "professional_editor" ||
-    currentUserRole === "participant";
-  const canUploadTerrain =
-    currentUserRole === "project_owner" || currentUserRole === "professional_editor";
+    isTechnicalEditorRole(currentUserRole) || currentUserRole === "participant";
+  const canUploadTerrain = isTechnicalEditorRole(currentUserRole);
 
   const [selectedLayoutId, setSelectedLayoutId] = useState(layouts[0]?.id ?? "");
   const [scene, setScene] = useState<Model3DScene | null>(null);

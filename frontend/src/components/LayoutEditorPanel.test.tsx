@@ -161,6 +161,35 @@ describe("LayoutEditorPanel", () => {
               ],
               validations: [],
               blocking_reasons: [],
+              owner_impacts: [
+                {
+                  owner_id: "o1",
+                  owner_name: "Owner A",
+                  plot_label: "Plot A",
+                  area_before_sqm: 2700,
+                  area_after_sqm: 2950,
+                  area_delta_sqm: 250,
+                  frontage_before_m: 50,
+                  frontage_after_m: 55,
+                  frontage_delta_m: 5,
+                  preference_score_before: 82.0,
+                  preference_score_after: 91.5,
+                  preference_score_delta: 9.5,
+                  affected_preferences: [
+                    {
+                      preference_type: "frontage_min_m",
+                      priority: "important",
+                      priority_rank: 1,
+                      before_fit_score: 82.0,
+                      after_fit_score: 100.0,
+                      delta_score: 18.0,
+                      impact_status: "improved",
+                      detail: "Frontage 55.0 m >= 54.0 m",
+                    },
+                  ],
+                },
+              ],
+              impact_summary: ["Plot A (Owner A): area +250.0 m², preference fit +9.5 pts."],
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           ),
@@ -204,6 +233,8 @@ describe("LayoutEditorPanel", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Live Re-validation Status: VALID/i)).toBeInTheDocument();
+      expect(screen.getByText(/Affected Owners & Preferences \(Impact Simulator\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/#1 frontage_min_m: improved \(\+18\)/i)).toBeInTheDocument();
     });
 
     // Undo reverts X back to 50

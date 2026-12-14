@@ -203,3 +203,150 @@ def test_cross_project_isolation_and_member_rbac(client: TestClient) -> None:
         json={"role": "participant"},
     )
     assert demote_last.status_code == 400
+
+
+def test_step2_roles_aliases_surveyor_permissions_and_invitation_respond(
+    client: TestClient,
+) -> None:
+    """Verify Step 2: invites, owner/surveyor/viewer roles, accept flow, and strict RBAC."""
+    admin_headers, _ = register_and_login(
+        client, email="step2-admin@example.com", display_name="Project Admin"
+    )
+    coowner_headers, _ = register_and_login(
+        client, email="step2-coowner@example.com", display_name="Co-Owner Priya"
+    )
+    surveyor_headers, _ = register_and_login(
+        client, email="step2-surveyor@example.com", display_name="Surveyor Arjun"
+    )
+    viewer_headers, _ = register_and_login(
+        client, email="step2-viewer@example.com", display_name="Observer Rao"
+    )
+    outsider_headers, _ = register_and_login(
+        client, email="step2-outsider@example.com", display_name="Non-Member"
+    )
+
+    project_id = client.post(
+        "/projects",
+        headers=admin_headers,
+        json={"name": "Step 2 Membership Test", "location": "Vijayawada"},
+    ).json()["id"]
+
+    # Invite co-owner via alias 'owner' (pending), surveyor directly, and viewer via alias 'viewer'
+    inv_coowner = client.post(
+        f"/projects/{project_id}/members",
+        headers=admin_headers,
+        json={
+            "email": "step2-coowner@example.com",
+            "role": "owner",
+            "is_required_approver": True,
+            "invitation_status": "invited",
+        },
+    )
+    assert inv_coowner.status_code == 201
+    assert inv_coowner.json()["role"] == "participant"
+    assert inv_coowner.json()["invitation_status"] == "invited"
+
+    inv_surveyor = client.post(
+        f"/projects/{project_id}/members",
+        headers=admin_headers,
+        json={
+            "email": "step2-surveyor@example.com",
+            "role": "surveyor",
+            "is_required_approver": False,
+            "invitation_status": "active",
+        },
+    )
+    assert inv_surveyor.status_code == 201
+    assert inv_surveyor.json()["role"] == "surveyor"
+
+    inv_viewer = client.post(
+        f"/projects/{project_id}/members",
+        headers=admin_headers,
+        json={
+            "email": "step2-viewer@example.com",
+            "role": "viewer",
+            "is_required_approver": False,
+            "invitation_status": "active",
+        },
+    )
+    assert inv_viewer.status_code == 201
+    assert inv_viewer.json()["role"] == "read_only_viewer"
+
+    # Invited user sees pending invite on /projects, cannot read project workspace until accepting
+    pending_list = client.get("/projects", headers=coowner_headers).json()
+    assert len(pending_list) == 1
+    assert pending_list[0]["current_user_invitation_status"] == "invited"
+    assert client.get(f"/projects/{project_id}", headers=coowner_headers).status_code == 403
+    assert client.get(f"/projects/{project_id}/owners", headers=coowner_headers).status_code == 403
+
+    # Accept via /members/respond -> gains access cleanly
+    respond_ok = client.post(
+        f"/projects/{project_id}/members/respond",
+        headers=coowner_headers,
+        json={"decision": "accept"},
+    )
+    assert respond_ok.status_code == 200
+    assert respond_ok.json()["invitation_status"] == "active"
+    assert client.get(f"/projects/{project_id}", headers=coowner_headers).status_code == 200
+
+    # Surveyor can create an owner record & check supporting records, but cannot edit admin settings
+    owner_rec = client.post(
+        f"/projects/{project_id}/owners",
+        headers=surveyor_headers,
+        json={"display_name": "Priya Landowner", "ownership_share": 50.0},
+    )
+    assert owner_rec.status_code == 201
+    owner_rec_id = owner_rec.json()["id"]
+
+    checked = client.patch(
+        f"/owners/{owner_rec_id}",
+        headers=surveyor_headers,
+        json={
+            "ownership_verification_status": "records_checked",
+            "supporting_record_reference": "Survey Register #AP-772",
+        },
+    )
+    assert checked.status_code == 200
+    assert checked.json()["ownership_verification_status"] == "records_checked"
+
+    # Surveyor restricted from admin-only actions (invite members, rename project, edit shares)
+    assert (
+        client.post(
+            f"/projects/{project_id}/members",
+            headers=surveyor_headers,
+            json={"email": "step2-outsider@example.com", "role": "viewer"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/projects/{project_id}", headers=surveyor_headers, json={"name": "Hijacked"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/owners/{owner_rec_id}",
+            headers=surveyor_headers,
+            json={"ownership_share": 80.0},
+        ).status_code
+        == 403
+    )
+
+    # Viewer and outsider restrictions
+    assert (
+        client.patch(
+            f"/owners/{owner_rec_id}",
+            headers=viewer_headers,
+            json={"ownership_verification_status": "records_checked"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/projects/{project_id}/members/respond",
+            headers=outsider_headers,
+            json={"decision": "accept"},
+        ).status_code
+        == 403
+    )

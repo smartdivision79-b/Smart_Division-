@@ -24,6 +24,7 @@ export function MembersTab({
 
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<ProjectRole>("participant");
+  const [inviteStatus, setInviteStatus] = useState<InvitationStatus>("invited");
   const [isApprover, setIsApprover] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +38,7 @@ export function MembersTab({
         email,
         role,
         is_required_approver: isApprover,
-        invitation_status: "active",
+        invitation_status: inviteStatus,
       });
       setEmail("");
       await onRefresh();
@@ -88,7 +89,7 @@ export function MembersTab({
             Participants do not pay for subscriptions. Only users marked as required approvers
             must vote for unanimous selection.
           </p>
-          <div className="mt-3 grid gap-3 sm:grid-cols-4">
+          <div className="mt-3 grid gap-3 sm:grid-cols-5">
             <input
               type="email"
               required
@@ -110,12 +111,21 @@ export function MembersTab({
                 </option>
               ))}
             </select>
+            <select
+              aria-label="Invitation mode"
+              value={inviteStatus}
+              onChange={(e) => setInviteStatus(e.target.value as InvitationStatus)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+            >
+              <option value="invited">Send Pending Invite</option>
+              <option value="active">Activate Immediately</option>
+            </select>
             <button
               type="submit"
               disabled={submitting}
               className="rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
             >
-              {submitting ? "Adding..." : "+ Add Member"}
+              {submitting ? "Inviting..." : "+ Invite / Add"}
             </button>
           </div>
           <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-700">
@@ -175,6 +185,17 @@ export function MembersTab({
                     />
                     Required approver
                   </label>
+                  {member.user_id !== currentUserId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleUpdate(member, { invitation_status: "removed" })
+                      }
+                      className="rounded-md border border-rose-200 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                    >
+                      Remove
+                    </button>
+                  )}
                 </>
               ) : (
                 <div className="flex items-center gap-2 text-xs">
@@ -191,6 +212,28 @@ export function MembersTab({
             </div>
           </div>
         ))}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+        <h4 className="font-semibold text-slate-900">Role Permissions Summary</h4>
+        <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
+          <li>
+            <strong>Administrator:</strong> Manage project lifecycle, invite members, assign
+            roles/shares, verify records.
+          </li>
+          <li>
+            <strong>Co-Owner (Participant):</strong> Submit/update own preferences, comment, and vote
+            on layouts when approver.
+          </li>
+          <li>
+            <strong>Surveyor / Professional Editor:</strong> Manage boundaries, GIS survey uploads,
+            record checks, constraints, and layout edits.
+          </li>
+          <li>
+            <strong>Reviewer / Read-Only Viewer:</strong> Inspect plans and fairness scorecards;
+            viewers cannot modify records or cast votes.
+          </li>
+        </ul>
       </div>
     </div>
   );

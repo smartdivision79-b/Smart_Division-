@@ -132,6 +132,9 @@ describe("ParcelsTab and Metric Plan 2D rendering", () => {
     expect(screen.getByText(/320 m/i)).toBeInTheDocument();
     expect(screen.getByText(/synthetic_6000.geojson/i)).toBeInTheDocument();
     expect(screen.getByText(/South Road/i)).toBeInTheDocument();
+    expect(screen.getByText(/Synthetic Spec/i)).toBeInTheDocument();
+    expect(screen.getByText(/2026-12-01/i)).toBeInTheDocument();
+    expect(screen.getByText(/Stated Accuracy:/i)).toBeInTheDocument();
 
     // Toggling edge dimensions removes edge labels cleanly
     const dimCheckbox = screen.getByLabelText(/Edge lengths/i);

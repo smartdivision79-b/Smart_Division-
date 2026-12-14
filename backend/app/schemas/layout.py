@@ -116,6 +116,7 @@ class LayoutDetailRead(LayoutSummaryRead):
     parcel_bounds_projected: list[float]
     parcel_geometry_geojson: dict[str, Any]
     parcel_wgs84_geojson: dict[str, Any] | None
+    parcel_site_features: list[dict[str, Any]] = Field(default_factory=list)
     plots: list[PlotRead]
     roads: list[RoadRead]
     shared_areas: list[SharedAreaRead]

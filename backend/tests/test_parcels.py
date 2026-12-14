@@ -307,3 +307,90 @@ def test_immutable_source_versioning_site_features_and_private_download(
     dl_ok = client.get(dl_url, headers=owner_headers)
     assert dl_ok.status_code == 200
     assert json.loads(dl_ok.content) == rect
+
+
+def test_step6_and_step7_provenance_and_layout_site_feature_layers(
+    client: TestClient,
+) -> None:
+    """Verify Step 6 provenance metadata and Step 7 parcel water/road layers on layout details."""
+    headers, _ = register_and_login(
+        client, email="phase3@example.com", display_name="Phase 3 Planner"
+    )
+    proj_id = client.post(
+        "/projects", headers=headers, json={"name": "GIS Canal Estate", "location": "Guntur"}
+    ).json()["id"]
+
+    parcel_id = client.post(
+        f"/projects/{proj_id}/parcels",
+        headers=headers,
+        json={"name": "Irrigated Block A"},
+    ).json()["id"]
+
+    rect = {
+        "type": "Polygon",
+        "coordinates": [[[0, 0], [100, 0], [100, 60], [0, 60], [0, 0]]],
+    }
+    imp = client.post(
+        f"/parcels/{parcel_id}/imports",
+        headers=headers,
+        files={"file": ("survey.geojson", _make_geojson_bytes(rect), "application/geo+json")},
+        data={
+            "crs": "LOCAL:METRIC",
+            "source_authority": "AP Revenue Survey",
+            "survey_date": "2026-10-15",
+            "stated_accuracy": "+/- 0.1m",
+        },
+    )
+    assert imp.status_code == 200, imp.text
+    parcel_meta = imp.json()["parcel"]
+    assert parcel_meta["source_authority"] == "AP Revenue Survey"
+    assert parcel_meta["survey_date"] == "2026-10-15"
+    assert parcel_meta["stated_accuracy"] == "+/- 0.1m"
+
+    sf = client.post(
+        f"/parcels/{parcel_id}/site-features",
+        headers=headers,
+        json={
+            "notes": "Added northern road and eastern canal",
+            "features": [
+                {
+                    "feature_type": "water_body",
+                    "label": "Irrigation Canal",
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[92, 2], [92, 58]],
+                    },
+                },
+                {
+                    "feature_type": "existing_road",
+                    "label": "North Village Road",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[0, 56], [100, 56], [100, 60], [0, 60], [0, 56]]],
+                    },
+                },
+            ],
+        },
+    )
+    assert sf.status_code == 200, sf.text
+
+    for name in ("Owner One", "Owner Two"):
+        assert (
+            client.post(
+                f"/projects/{proj_id}/owners",
+                headers=headers,
+                json={"display_name": name, "ownership_share": 50.0},
+            ).status_code
+            == 201
+        )
+
+    gen = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=headers,
+        json={"parcel_id": parcel_id, "shared_road_area_sqm": 600.0, "num_alternatives": 2},
+    )
+    assert gen.status_code == 201, gen.text
+    detail = gen.json()[0]
+    layer_labels = {f["label"] for f in detail["parcel_site_features"]}
+    assert "Irrigation Canal" in layer_labels
+    assert "North Village Road" in layer_labels

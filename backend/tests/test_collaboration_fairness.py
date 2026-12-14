@@ -271,3 +271,236 @@ def test_unanimous_voting_disagreement_stale_invalidation_and_approval_lock(
     # Revisions snapshot list exists
     revs = client.get(f"/projects/{proj_id}/revisions", headers=u1_h).json()
     assert len(revs) >= 3  # 2 initial generated + 1 unanimous lock snapshot
+
+
+def test_step10_preference_scoring_optional_valuation_and_legal_safeguards(
+    client: TestClient,
+) -> None:
+    """Verify Step 10 preference breakdown, non-fabricated optional valuation, and disclaimers."""
+    headers, _ = register_and_login(client, email="step10@example.com", display_name="Step10 Lead")
+    proj_id = client.post(
+        "/projects",
+        headers=headers,
+        json={"name": "Step 10 Valuation & Fairness", "currency": "INR"},
+    ).json()["id"]
+
+    parcel_id = client.post(
+        f"/projects/{proj_id}/parcels", headers=headers, json={"name": "Survey 108"}
+    ).json()["id"]
+    rect = {"type": "Polygon", "coordinates": [[[0, 0], [100, 0], [100, 60], [0, 60], [0, 0]]]}
+    client.post(
+        f"/parcels/{parcel_id}/imports",
+        headers=headers,
+        files={"file": ("rect.geojson", json.dumps(rect).encode("utf-8"), "application/json")},
+        data={"crs": "LOCAL:METRIC"},
+    )
+    client.post(
+        f"/parcels/{parcel_id}/site-features",
+        headers=headers,
+        json={
+            "notes": "East irrigation channel",
+            "features": [
+                {
+                    "feature_type": "water_body",
+                    "label": "East Canal",
+                    "geometry": {"type": "LineString", "coordinates": [[99, 5], [99, 55]]},
+                }
+            ],
+        },
+    )
+
+    o_west = client.post(
+        f"/projects/{proj_id}/owners",
+        headers=headers,
+        json={"display_name": "Raju", "ownership_share": 50.0},
+    ).json()
+    o_east = client.post(
+        f"/projects/{proj_id}/owners",
+        headers=headers,
+        json={"display_name": "Sita", "ownership_share": 50.0},
+    ).json()
+    client.put(
+        f"/owners/{o_west['id']}/preferences",
+        headers=headers,
+        json={
+            "preferences": [
+                {
+                    "preference_type": "preferred_location",
+                    "value_json": {"zone": "west"},
+                    "priority": "must_have",
+                    "priority_rank": 1,
+                }
+            ]
+        },
+    )
+    client.put(
+        f"/owners/{o_east['id']}/preferences",
+        headers=headers,
+        json={
+            "preferences": [
+                {
+                    "preference_type": "water_access",
+                    "value_json": {"preferred": True},
+                    "priority": "must_have",
+                    "priority_rank": 1,
+                }
+            ]
+        },
+    )
+
+    layouts = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=headers,
+        json={"parcel_id": parcel_id, "shared_road_area_sqm": 600.0, "num_alternatives": 2},
+    ).json()
+    lay_a = layouts[0]
+
+    # 1. Without reliable rate entered, valuation stays empty (never fabricated)
+    comp_no_val = client.get(f"/layouts/{lay_a['id']}/comparison", headers=headers)
+    assert comp_no_val.status_code == 200
+    sc0 = comp_no_val.json()["scorecards"][0]
+    assert sc0["project_summary"]["valuation_status"] == "unavailable_no_reliable_rate"
+    assert all(c["estimated_value"] is None for c in sc0["owners"])
+    assert "not proof of legal fairness" in sc0["legal_fairness_disclaimer"].lower()
+    assert len(sc0["scoring_methodology"]) >= 4
+    # Preference details include Step 3-8 preferences for each owner
+    assert any(
+        d["preference_type"] == "water_access"
+        for card in sc0["owners"]
+        for d in card["preference_details"]
+    )
+
+    # 2. Providing query rate without valuation_source is rejected (422)
+    bad_val = client.get(f"/layouts/{lay_a['id']}/metrics?rate_per_sqm=2500", headers=headers)
+    assert bad_val.status_code == 422
+
+    # 3. Persisting sourced rate on parcel registration flows into fairness comparison
+    reg_upd = client.patch(
+        f"/parcels/{parcel_id}/registration",
+        headers=headers,
+        json={
+            "estimated_rate_per_sqm": 2500.0,
+            "valuation_source": "Sub-Registrar Circle Rate 2026",
+            "valuation_date": "2026-12-01",
+        },
+    )
+    assert reg_upd.status_code == 200, reg_upd.text
+    assert reg_upd.json()["registration"]["estimated_rate_per_sqm"] == 2500.0
+
+    comp_with_val = client.get(f"/layouts/{lay_a['id']}/comparison", headers=headers)
+    assert comp_with_val.status_code == 200
+    sc_val = comp_with_val.json()["scorecards"][0]
+    assert sc_val["project_summary"]["valuation_status"] == "provisional_rate_applied"
+    assert sc_val["project_summary"]["valuation_is_provisional"] is True
+    assert sc_val["project_summary"]["valuation_source"] == "Sub-Registrar Circle Rate 2026"
+    # 5,400 m2 * 2,500 INR = 13,500,000 INR total provisional value
+    assert abs(sc_val["project_summary"]["total_estimated_value"] - 13500000.0) < 100.0
+    for card in sc_val["owners"]:
+        assert card["estimated_value"] is not None
+        assert abs(card["value_share_pct"] - 50.0) < 1.0
+
+
+def test_step12_change_requests_responses_rbac_and_audit(client: TestClient) -> None:
+    """Verify co-owner change request submission, responder RBAC, timestamps, and lock gate."""
+    admin_h, _ = register_and_login(client, email="cr_admin@example.com", display_name="Admin")
+    part_h, _ = register_and_login(client, email="cr_part@example.com", display_name="CoOwner B")
+    viewer_h, _ = register_and_login(
+        client, email="cr_viewer@example.com", display_name="Read Viewer"
+    )
+
+    proj_id = client.post(
+        "/projects", headers=admin_h, json={"name": "Step 12 Review Workflow"}
+    ).json()["id"]
+    for email, role, app in [
+        ("cr_part@example.com", "participant", True),
+        ("cr_viewer@example.com", "read_only_viewer", False),
+    ]:
+        client.post(
+            f"/projects/{proj_id}/members",
+            headers=admin_h,
+            json={
+                "email": email,
+                "role": role,
+                "is_required_approver": app,
+                "invitation_status": "active",
+            },
+        )
+
+    parcel_id = client.post(
+        f"/projects/{proj_id}/parcels", headers=admin_h, json={"name": "Parcel"}
+    ).json()["id"]
+    rect = {"type": "Polygon", "coordinates": [[[0, 0], [100, 0], [100, 60], [0, 60], [0, 0]]]}
+    client.post(
+        f"/parcels/{parcel_id}/imports",
+        headers=admin_h,
+        files={"file": ("rect.geojson", json.dumps(rect).encode("utf-8"), "application/json")},
+        data={"crs": "LOCAL:METRIC"},
+    )
+    for nm in ["Owner 1", "Owner 2"]:
+        client.post(f"/projects/{proj_id}/owners", headers=admin_h, json={"display_name": nm})
+    layouts = client.post(
+        f"/projects/{proj_id}/layouts/generate",
+        headers=admin_h,
+        json={"parcel_id": parcel_id, "shared_road_area_sqm": 600.0, "num_alternatives": 2},
+    ).json()
+    lay = layouts[0]
+
+    # Read-only viewer cannot submit a change request (403)
+    assert (
+        client.post(
+            f"/projects/{proj_id}/change-requests",
+            headers=viewer_h,
+            json={
+                "layout_id": lay["id"],
+                "title": "Blocked viewer request",
+                "description": "Viewer cannot request changes.",
+            },
+        ).status_code
+        == 403
+    )
+
+    # Co-owner participant submits a structured change request -> status=open, version captured
+    cr_res = client.post(
+        f"/projects/{proj_id}/change-requests",
+        headers=part_h,
+        json={
+            "layout_id": lay["id"],
+            "category": "boundary_adjustment",
+            "title": "Shift Plot B shared fence 2 m east",
+            "description": "Improves turning clearance near the southern access road.",
+        },
+    )
+    assert cr_res.status_code == 201, cr_res.text
+    cr = cr_res.json()
+    assert cr["status"] == "open"
+    assert cr["layout_version"] == 1
+    assert cr["requester_display_name"] == "CoOwner B"
+
+    # Participant cannot self-accept their own change request (403)
+    assert (
+        client.post(
+            f"/change-requests/{cr['id']}/respond",
+            headers=part_h,
+            json={"status": "accepted", "response_note": "Self approve"},
+        ).status_code
+        == 403
+    )
+
+    # Project owner records an official response with timestamp
+    resp = client.post(
+        f"/change-requests/{cr['id']}/respond",
+        headers=admin_h,
+        json={
+            "status": "accepted",
+            "response_note": "Agreed; surveyor will shift the shared fence 2 m east in v2.",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    updated = resp.json()
+    assert updated["status"] == "accepted"
+    assert updated["responded_by_display_name"] == "Admin"
+    assert updated["responded_at"] is not None
+
+    listed = client.get(f"/projects/{proj_id}/change-requests", headers=viewer_h).json()
+    assert len(listed) == 1
+    assert listed[0]["status"] == "accepted"

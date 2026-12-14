@@ -58,6 +58,25 @@ const SAMPLE_DETAIL: LayoutDetail = {
     },
   },
   parcel_wgs84_geojson: null,
+  parcel_site_features: [
+    {
+      id: "sf-canal",
+      feature_type: "water_body",
+      label: "Irrigation Stream",
+      notes: "",
+      projected_geometry: {
+        type: "LineString",
+        coordinates: [
+          [90, 5],
+          [90, 55],
+        ],
+      },
+      display_wgs84_geometry: null,
+      area_sqm: 0,
+      length_m: 50,
+      inside_parcel: true,
+    },
+  ],
   plots: [
     {
       id: "pl-1",
@@ -152,6 +171,13 @@ describe("LayoutsTab and LayoutMap2D", () => {
       expect(screen.getByText(/area_reconciliation/i)).toBeInTheDocument();
     });
 
+    // Parcel water & site layers render on layout map and toggle cleanly
+    const layerToggle = screen.getByLabelText(/Water & Site Layers \(1\)/i);
+    expect(layerToggle).toBeChecked();
+    expect(screen.getByText("Irrigation Stream")).toBeInTheDocument();
+    fireEvent.click(layerToggle);
+    expect(screen.queryByText("Irrigation Stream")).not.toBeInTheDocument();
+
     // Highlight owner pill works cleanly
     const highlightBtn = screen.getByRole("button", { name: /^Owner A$/i });
     fireEvent.click(highlightBtn);
@@ -192,5 +218,134 @@ describe("LayoutsTab and LayoutMap2D", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/exceed parcel area by 400.00 m²/i);
       expect(screen.getByRole("alert")).toHaveTextContent(/deduct_shared_first/i);
     });
+  });
+
+  it("runs Step 8 preference matching solver and displays trade-offs and uncertainty", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(SAMPLE_DETAIL), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            project_id: "proj-1",
+            mode: "layout_optimization",
+            solver_name: "hungarian_optimal_assignment",
+            selected_layout_id: "lay-1",
+            selected_layout_name: "Option A — South Access Road",
+            parcel_is_verified_geometry: false,
+            layout_rankings: [
+              {
+                layout_id: "lay-1",
+                layout_name: "Option A — South Access Road",
+                layout_version: 1,
+                layout_status: "valid",
+                current_mean_fit_score: 72.5,
+                optimized_mean_fit_score: 86.0,
+                total_hard_violations: 0,
+              },
+            ],
+            owner_matches: [
+              {
+                owner_id: "o1",
+                owner_name: "Owner A",
+                current_assigned_plot_label: "Plot B",
+                current_fit_score: 68.0,
+                recommended_plot_label: "Plot A",
+                recommended_fit_score: 91.5,
+                suitable_options: [],
+                primary_reasons: ["Zone match (east) vs preferred 'east'", "4.0 m from mapped water feature"],
+                uncertainty_notes: ["Based on provisional/unverified parcel boundary geometry."],
+              },
+            ],
+            trade_offs: [
+              {
+                title: "Competing top choice on Plot A",
+                affected_owners: ["Owner A", "Owner B"],
+                trade_off_summary: "Hungarian optimal assignment resolves east/water overlap fairly.",
+                score_delta: 0,
+              },
+            ],
+            uncertainty_flags: ["Active parcel geometry is unverified/provisional."],
+            ai_provider: "deterministic_solver",
+            ai_narrative: null,
+            disclaimer: "Matching scores are provisional planning guidance only.",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(
+      <LayoutsTab
+        token="tok"
+        projectId="proj-1"
+        currentUserRole="project_owner"
+        unitSystem="metric"
+        defaultMode="equal_area"
+        defaultPolicy="deduct_shared_first"
+        parcels={[SAMPLE_PARCEL]}
+        layouts={[SAMPLE_SUMMARY]}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Match Owner Preferences" }));
+
+    expect(
+      await screen.findByText(/Solver: hungarian_optimal_assignment/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Best Match: Plot A \(91\.5%\)/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Conflict Trade-Offs" })).toBeInTheDocument();
+    expect(screen.getByText(/Provisional Unverified Geometry/i)).toBeInTheDocument();
+  });
+
+  it("displays Step 9 surveyor and regulatory review banner when review_required is flagged", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_DETAIL,
+          status: "review_required",
+          validations: [
+            {
+              id: "val-review",
+              layout_id: "lay-1",
+              check_type: "surveyor_regulatory_review",
+              status: "review_required",
+              severity: "review_required",
+              details_json: {
+                message:
+                  "Source parcel boundary is unverified/provisional; a qualified surveyor must verify dimensions.",
+              },
+              checked_at: "2026-12-13T00:00:00Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      <LayoutsTab
+        token="tok"
+        projectId="proj-1"
+        currentUserRole="project_owner"
+        unitSystem="metric"
+        defaultMode="equal_area"
+        defaultPolicy="deduct_shared_first"
+        parcels={[SAMPLE_PARCEL]}
+        layouts={[{ ...SAMPLE_SUMMARY, status: "review_required" }]}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Surveyor \/ Regulatory Review Required \(Step 9 Safeguard\)/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/qualified surveyor must verify dimensions/i).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

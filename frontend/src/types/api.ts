@@ -44,6 +44,7 @@ export type LandCategory =
 export type ProjectRole =
   | "project_owner"
   | "participant"
+  | "surveyor"
   | "professional_editor"
   | "reviewer"
   | "read_only_viewer";
@@ -56,10 +57,14 @@ export type SharedAreaPolicy =
 
 export type PreferenceType =
   | "target_area_sqm"
+  | "preferred_location"
   | "road_access"
   | "frontage_min_m"
   | "corner_plot"
   | "preferred_shape"
+  | "water_access"
+  | "agricultural_use"
+  | "distance_from_road_m"
   | "privacy"
   | "sunlight_orientation"
   | "amenity_proximity"
@@ -68,6 +73,7 @@ export type PreferenceType =
   | "special_notes";
 
 export type PreferencePriority = "must_have" | "important" | "nice_to_have";
+export type OwnershipVerificationStatus = "unverified" | "records_checked";
 export type PreferenceSource =
   | "owner_submitted"
   | "admin_entered"
@@ -156,8 +162,10 @@ export interface OwnerPreference {
   preference_type: PreferenceType;
   value_json: Record<string, unknown>;
   priority: PreferencePriority;
+  priority_rank: number;
   weight: number;
   is_hard_constraint: boolean;
+  rationale: string;
   source: PreferenceSource;
   created_by: string;
   created_at: string;
@@ -167,8 +175,10 @@ export interface OwnerPreferenceInput {
   preference_type: PreferenceType;
   value_json: Record<string, unknown>;
   priority: PreferencePriority;
+  priority_rank?: number | null;
   weight: number;
   is_hard_constraint: boolean;
+  rationale?: string;
   source: PreferenceSource;
 }
 
@@ -180,10 +190,34 @@ export interface Owner {
   contact_reference: string | null;
   ownership_share: number | null;
   preferred_plot_area_sqm: number | null;
+  ownership_verification_status: OwnershipVerificationStatus;
+  supporting_record_reference: string | null;
   status: string;
   created_at: string;
   updated_at: string;
   current_preferences: OwnerPreference[];
+}
+
+export interface OwnerShareSummary {
+  project_id: string;
+  total_owners: number;
+  active_owners: number;
+  known_share_owners: number;
+  unknown_share_owners: number;
+  unknown_share_owner_names: string[];
+  entered_share_total_pct: number;
+  remaining_share_pct: number;
+  share_validation_status:
+    | "no_owners"
+    | "unknown_shares"
+    | "valid_100"
+    | "incomplete_under_100"
+    | "mixed_incomplete_and_unknown"
+    | "over_100_invalid";
+  share_validation_message: string;
+  unverified_owner_count: number;
+  records_checked_owner_count: number;
+  safeguard_notice: string;
 }
 
 export interface OwnerPreferenceHistory {
@@ -191,6 +225,120 @@ export interface OwnerPreferenceHistory {
   current_version: number;
   current_preferences: OwnerPreference[];
   history: OwnerPreference[];
+}
+
+export interface RequirementCompatibilityItem {
+  title: string;
+  owner_names: string[];
+  explanation: string;
+}
+
+export interface RequirementConflictItem {
+  severity: string;
+  conflict_type: string;
+  owner_names: string[];
+  description: string;
+  suggested_resolution: string;
+}
+
+export interface RequirementGapItem {
+  scope: string;
+  owner_name: string | null;
+  issue: string;
+  severity: string;
+  recommended_action: string;
+}
+
+export interface OwnerPriorityItem {
+  rank: number;
+  preference_type: PreferenceType;
+  summary: string;
+  priority: PreferencePriority;
+  weight: number;
+  is_hard_constraint: boolean;
+  rationale: string;
+}
+
+export interface OwnerPrioritySummary {
+  owner_id: string;
+  display_name: string;
+  ownership_share: number | null;
+  ownership_verification_status: OwnershipVerificationStatus;
+  essential_count: number;
+  flexible_count: number;
+  priorities: OwnerPriorityItem[];
+  missing_notes: string[];
+}
+
+export interface RequirementAnalysis {
+  project_id: string;
+  readiness_status: string;
+  readiness_message: string;
+  active_owner_count: number;
+  owners_with_preferences_count: number;
+  available_area_sqm: number | null;
+  available_area_source: string;
+  reserved_area_sqm: number;
+  compatible_items: RequirementCompatibilityItem[];
+  conflicts: RequirementConflictItem[];
+  missing_or_unclear: RequirementGapItem[];
+  owner_summaries: OwnerPrioritySummary[];
+  disclaimer: string;
+}
+
+export interface PreferenceMatchOption {
+  target_id: string;
+  target_label: string;
+  fit_score: number;
+  hard_violations: number;
+  zone_tags: string[];
+  reasons: string[];
+  uncertainties: string[];
+}
+
+export interface OwnerMatchingRecommendation {
+  owner_id: string;
+  owner_name: string;
+  current_assigned_plot_label: string | null;
+  current_fit_score: number | null;
+  recommended_plot_label: string;
+  recommended_fit_score: number;
+  suitable_options: PreferenceMatchOption[];
+  primary_reasons: string[];
+  uncertainty_notes: string[];
+}
+
+export interface MatchingTradeOff {
+  title: string;
+  affected_owners: string[];
+  trade_off_summary: string;
+  score_delta: number;
+}
+
+export interface LayoutMatchingRank {
+  layout_id: string;
+  layout_name: string;
+  layout_version: number;
+  layout_status: string;
+  current_mean_fit_score: number;
+  optimized_mean_fit_score: number;
+  total_hard_violations: number;
+}
+
+export interface PreferenceMatchingReport {
+  project_id: string;
+  mode: string;
+  solver_name: string;
+  selected_layout_id: string | null;
+  selected_layout_name: string | null;
+  parcel_is_verified_geometry: boolean;
+  layout_rankings: LayoutMatchingRank[];
+  owner_matches: OwnerMatchingRecommendation[];
+  trade_offs: MatchingTradeOff[];
+  uncertainty_flags: string[];
+  ai_provider: string;
+  ai_narrative: string | null;
+  disclaimer: string;
 }
 
 export interface LayoutConstraint {
@@ -239,6 +387,9 @@ export interface ParcelRegistration {
   irrigation_source: string;
   soil_type: string;
   current_land_use: string;
+  estimated_rate_per_sqm?: number | null;
+  valuation_source?: string;
+  valuation_date?: string | null;
   verification_source: string | null;
   verification_date: string | null;
   verification_notes: string;
@@ -338,6 +489,9 @@ export interface ParcelRegistration {
   irrigation_source: string;
   soil_type: string;
   current_land_use: string;
+  estimated_rate_per_sqm?: number | null;
+  valuation_source?: string;
+  valuation_date?: string | null;
   verification_source: string | null;
   verification_date: string | null;
   verification_notes: string;
@@ -616,6 +770,7 @@ export interface LayoutDetail extends LayoutSummary {
   parcel_bounds_projected: number[];
   parcel_geometry_geojson: Record<string, unknown>;
   parcel_wgs84_geojson: Record<string, unknown> | null;
+  parcel_site_features?: SiteFeature[];
   plots: PlotItem[];
   roads: RoadItem[];
   shared_areas: SharedAreaItem[];
@@ -633,6 +788,17 @@ export interface FairnessCriterion {
   explanation: string;
 }
 
+export interface OwnerPreferenceBreakdownItem {
+  preference_type: string;
+  priority: string;
+  priority_rank: number;
+  is_hard_constraint: boolean;
+  fit_score: number;
+  status: "satisfied" | "partial" | "missed" | "needs_review" | string;
+  detail: string;
+  rationale: string;
+}
+
 export interface OwnerFairnessCard {
   owner_id: string | null;
   owner_name: string;
@@ -646,7 +812,14 @@ export interface OwnerFairnessCard {
   has_road_access: boolean;
   is_corner: boolean;
   weighted_soft_score: number;
+  overall_preference_match_pct?: number;
   constraint_status: string;
+  zone_tags?: string[];
+  water_distance_m?: number | null;
+  estimated_value?: number | null;
+  value_share_pct?: number | null;
+  valuation_currency?: string | null;
+  preference_details?: OwnerPreferenceBreakdownItem[];
   criteria: FairnessCriterion[];
 }
 
@@ -660,6 +833,8 @@ export interface LayoutScorecard {
   hard_failures: Array<Record<string, unknown>>;
   review_flags: Array<Record<string, unknown>>;
   project_summary: Record<string, unknown>;
+  scoring_methodology?: string[];
+  legal_fairness_disclaimer?: string;
   trade_off_explanations: string[];
   owners: OwnerFairnessCard[];
 }
@@ -851,6 +1026,35 @@ export interface ValidationCheckPreview {
   details_json: Record<string, unknown>;
 }
 
+export interface AffectedPreferenceDelta {
+  preference_type: string;
+  priority: string;
+  priority_rank: number;
+  before_fit_score: number | null;
+  after_fit_score: number;
+  delta_score: number;
+  impact_status: "improved" | "worsened" | "unchanged" | "new";
+  detail: string;
+}
+
+export interface OwnerEditImpact {
+  owner_id: string | null;
+  owner_name: string;
+  plot_label: string;
+  area_before_sqm: number | null;
+  area_after_sqm: number;
+  area_delta_sqm: number;
+  frontage_before_m: number | null;
+  frontage_after_m: number;
+  frontage_delta_m: number;
+  preference_score_before: number | null;
+  preference_score_after: number;
+  preference_score_delta: number;
+  estimated_value_delta?: number | null;
+  valuation_currency?: string | null;
+  affected_preferences: AffectedPreferenceDelta[];
+}
+
 export interface LayoutEditPreviewResponse {
   layout_id: string;
   current_version: number;
@@ -861,6 +1065,31 @@ export interface LayoutEditPreviewResponse {
   plots: PlotPreviewMetric[];
   validations: ValidationCheckPreview[];
   blocking_reasons: string[];
+  owner_impacts?: OwnerEditImpact[];
+  impact_summary?: string[];
+}
+
+export type ChangeRequestStatus = "open" | "accepted" | "declined" | "resolved";
+
+export interface ChangeRequestItem {
+  id: string;
+  project_id: string;
+  layout_id: string | null;
+  layout_name: string | null;
+  plot_id: string | null;
+  layout_version: number | null;
+  requester_id: string;
+  requester_display_name: string;
+  category: string;
+  title: string;
+  description: string;
+  status: ChangeRequestStatus;
+  response_note: string;
+  responded_by: string | null;
+  responded_by_display_name: string | null;
+  responded_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface DocumentExportItem {

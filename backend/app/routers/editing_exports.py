@@ -7,11 +7,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlmodel import Session, select
 
-from app.core.security import get_current_user, require_project_access
+from app.core.security import TECHNICAL_EDITOR_ROLES, get_current_user, require_project_access
 from app.db.session import get_session
 from app.models.collaboration import Revision
 from app.models.document import Document
-from app.models.enums import ProjectRole
 from app.models.layout import Layout
 from app.models.parcel import Parcel, ParcelGeometryVersion
 from app.models.user import User
@@ -58,7 +57,7 @@ def _get_editable_layout(session: Session, layout_id: str, current_user: User) -
         session,
         layout.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
     return layout
 

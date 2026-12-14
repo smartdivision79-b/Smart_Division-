@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
-from app.models.enums import VoteStatus
+from app.models.enums import ChangeRequestStatus, VoteStatus
 from app.models.user import utc_now
 
 
@@ -93,3 +93,25 @@ class Revision(SQLModel, table=True):
     summary: str = Field(default="", max_length=500)
     created_by: str = Field(foreign_key="users.id", max_length=36)
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class ChangeRequest(SQLModel, table=True):
+    """Structured co-owner request for layout/division changes with recorded response."""
+
+    __tablename__ = "change_requests"
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True, max_length=36)
+    project_id: str = Field(foreign_key="projects.id", index=True, max_length=36)
+    layout_id: str | None = Field(default=None, foreign_key="layouts.id", index=True, max_length=36)
+    plot_id: str | None = Field(default=None, foreign_key="plots.id", max_length=36)
+    layout_version: int | None = Field(default=None)
+    requester_id: str = Field(foreign_key="users.id", index=True, max_length=36)
+    category: str = Field(default="boundary_adjustment", max_length=64)
+    title: str = Field(max_length=160)
+    description: str = Field(max_length=2000)
+    status: ChangeRequestStatus = Field(default=ChangeRequestStatus.OPEN, index=True, max_length=32)
+    response_note: str = Field(default="", max_length=2000)
+    responded_by: str | None = Field(default=None, foreign_key="users.id", max_length=36)
+    responded_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)

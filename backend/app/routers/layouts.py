@@ -4,9 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from shapely.geometry import mapping, shape
 from sqlmodel import Session, select
 
-from app.core.security import get_current_user, require_project_access
+from app.core.security import TECHNICAL_EDITOR_ROLES, get_current_user, require_project_access
 from app.db.session import get_session
-from app.models.enums import AllocationMode, ProjectRole, ProjectStatus, SharedAreaPolicy
+from app.models.enums import AllocationMode, ProjectStatus, SharedAreaPolicy
 from app.models.layout import (
     Layout,
     LayoutValidation,
@@ -59,8 +59,10 @@ def _load_owners_and_prefs(
                     "preference_type": p.preference_type.value,
                     "value_json": p.value_json,
                     "priority": p.priority.value,
+                    "priority_rank": p.priority_rank,
                     "weight": p.weight,
                     "is_hard_constraint": p.is_hard_constraint,
+                    "rationale": p.rationale,
                 }
             )
     owner_dicts = [
@@ -69,6 +71,7 @@ def _load_owners_and_prefs(
             "display_name": o.display_name,
             "ownership_share": o.ownership_share,
             "preferred_plot_area_sqm": o.preferred_plot_area_sqm,
+            "ownership_verification_status": o.ownership_verification_status.value,
         }
         for o in owners
     ]
@@ -176,6 +179,7 @@ def build_layout_detail(session: Session, layout: Layout) -> LayoutDetailRead:
         parcel_bounds_projected=[float(v) for v in parcel_geom.bounds],
         parcel_geometry_geojson=parcel_ver.projected_geometry_geojson,
         parcel_wgs84_geojson=parcel_ver.display_wgs84_geojson,
+        parcel_site_features=list(parcel_ver.site_features_json or []),
         plots=plot_reads,
         roads=[
             RoadRead(
@@ -312,6 +316,8 @@ def execute_layout_generation(
             num_alternatives=num_alternatives,
             area_tolerance_pct=area_tolerance_pct,
             preferred_road_side=preferred_road_side,
+            parcel_is_verified=parcel.is_verified_geometry,
+            parcel_validation_status=parcel_ver.validation_status.value,
         )
     except InfeasibleLayoutError as exc:
         raise HTTPException(
@@ -476,7 +482,7 @@ def generate_layouts_endpoint(
         session,
         project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
     created_layouts = execute_layout_generation(
         session,
@@ -540,11 +546,12 @@ def revalidate_layout(
         session,
         layout.project_id,
         current_user,
-        allowed_roles={ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR},
+        allowed_roles=TECHNICAL_EDITOR_ROLES,
     )
 
     parcel_ver = session.get(ParcelGeometryVersion, layout.parcel_version_id)
     assert parcel_ver is not None
+    parcel = session.get(Parcel, layout.parcel_id)
     parcel_geom = shape(parcel_ver.projected_geometry_geojson["geometry"])
 
     plots = session.exec(
@@ -575,8 +582,15 @@ def revalidate_layout(
 
     roads = session.exec(select(Road).where(Road.layout_id == layout.id)).all()
     shared_areas = session.exec(select(SharedArea).where(SharedArea.layout_id == layout.id)).all()
-    _, prefs_by_owner, _ = _load_owners_and_prefs(session, layout.project_id)
+    owners_list, prefs_by_owner, _ = _load_owners_and_prefs(session, layout.project_id)
     constraints = _load_constraints(session, layout.project_id)
+
+    has_unverified_owners = any(
+        o.get("ownership_verification_status") == "unverified" for o in owners_list
+    )
+    water_body_present = any(
+        sf.get("feature_type") == "water_body" for sf in (parcel_ver.site_features_json or [])
+    )
 
     tolerance_pct = float(layout.parameters_json.get("area_tolerance_pct", 0.5))
     summary = validate_layout_geometries(
@@ -589,6 +603,10 @@ def revalidate_layout(
         constraints=constraints,
         owner_preferences_by_owner=prefs_by_owner,
         area_tolerance_pct=tolerance_pct,
+        parcel_is_verified=bool(parcel and parcel.is_verified_geometry),
+        parcel_validation_status=parcel_ver.validation_status.value,
+        has_unverified_owners=has_unverified_owners,
+        water_body_present=water_body_present,
     )
 
     for key, pm in summary.plot_metrics.items():

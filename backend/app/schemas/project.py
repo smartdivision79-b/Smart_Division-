@@ -2,7 +2,7 @@
 
 import math
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -132,6 +132,22 @@ class ProjectRead(BaseModel):
     next_action: str
 
 
+_ROLE_ALIASES: dict[str, str] = {
+    "administrator": ProjectRole.PROJECT_OWNER.value,
+    "admin": ProjectRole.PROJECT_OWNER.value,
+    "owner": ProjectRole.PARTICIPANT.value,
+    "co_owner": ProjectRole.PARTICIPANT.value,
+    "viewer": ProjectRole.READ_ONLY_VIEWER.value,
+}
+
+
+def _normalize_project_role(value: Any) -> Any:
+    if isinstance(value, str):
+        key = value.strip().lower()
+        return _ROLE_ALIASES.get(key, key)
+    return value
+
+
 class ProjectMemberCreate(BaseModel):
     """Invite or add an existing registered user to a project."""
 
@@ -145,6 +161,11 @@ class ProjectMemberCreate(BaseModel):
     def validate_email(cls, value: str) -> str:
         return normalize_email(value)
 
+    @field_validator("role", mode="before")
+    @classmethod
+    def normalize_role(cls, value: Any) -> Any:
+        return _normalize_project_role(value)
+
 
 class ProjectMemberUpdate(BaseModel):
     """Update a member's role, approver status, or invitation state."""
@@ -152,6 +173,19 @@ class ProjectMemberUpdate(BaseModel):
     role: ProjectRole | None = None
     is_required_approver: bool | None = None
     invitation_status: InvitationStatus | None = None
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def normalize_role(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        return _normalize_project_role(value)
+
+
+class MemberInvitationRespond(BaseModel):
+    """Allow an invited user to accept or decline their pending project invitation."""
+
+    decision: Literal["accept", "decline"]
 
 
 class ProjectMemberRead(BaseModel):

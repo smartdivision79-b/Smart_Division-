@@ -326,3 +326,101 @@ def test_pdf_and_dxf_exports_provenance_coordinates_and_rbac(client: TestClient)
     assert client.get(f"/documents/{pdf_meta['id']}", headers=ctx["outsider_h"]).status_code == 403
     assert client.get(dxf_meta["download_url"], headers=ctx["viewer_h"]).status_code == 403
     assert client.get(f"/documents/{pdf_meta['id']}").status_code == 401
+
+
+def test_step11_division_impact_simulator_tracks_owners_and_preferences(
+    client: TestClient,
+) -> None:
+    """Verify edit-preview reports per-owner area/frontage/valuation & preference deltas."""
+    ctx = _setup_project_for_editing(client)
+    pid = ctx["project_id"]
+    lay = ctx["layout"]
+    lid = lay["id"]
+
+    # Add sourced valuation rate on the parcel so edit-preview also shows provisional value delta
+    parcels = client.get(f"/projects/{pid}/parcels", headers=ctx["admin_h"]).json()
+    client.patch(
+        f"/parcels/{parcels[0]['id']}/registration",
+        headers=ctx["admin_h"],
+        json={
+            "estimated_rate_per_sqm": 2000.0,
+            "valuation_source": "District Registry Reference",
+        },
+    )
+
+    plots_sorted = sorted(
+        lay["plots"], key=lambda p: p["geometry_geojson"]["geometry"]["coordinates"][0][0][0]
+    )
+    p_left, p_right = plots_sorted[0], plots_sorted[1]
+
+    # Left owner wants at least 54 m road frontage; right owner prefers at least 48 m frontage
+    client.put(
+        f"/owners/{p_left['owner_id']}/preferences",
+        headers=ctx["admin_h"],
+        json={
+            "preferences": [
+                {
+                    "preference_type": "frontage_min_m",
+                    "value_json": {"min_m": 54.0},
+                    "priority": "important",
+                    "priority_rank": 1,
+                }
+            ]
+        },
+    )
+    client.put(
+        f"/owners/{p_right['owner_id']}/preferences",
+        headers=ctx["admin_h"],
+        json={
+            "preferences": [
+                {
+                    "preference_type": "frontage_min_m",
+                    "value_json": {"min_m": 48.0},
+                    "priority": "important",
+                    "priority_rank": 1,
+                }
+            ]
+        },
+    )
+
+    # Vertical divider at x=55 gives left plot +270 m2 and +5 m frontage (satisfies 54 m)
+    shifted_left = _poly([[0, 6], [55, 6], [55, 60], [0, 60], [0, 6]])
+    shifted_right = _poly([[55, 6], [100, 6], [100, 60], [55, 60], [55, 6]])
+    prev = client.post(
+        f"/layouts/{lid}/edit-preview",
+        headers=ctx["admin_h"],
+        json={
+            "expected_version": 1,
+            "plots": [
+                {
+                    "plot_id": p_left["id"],
+                    "owner_id": p_left["owner_id"],
+                    "plot_label": p_left["plot_label"],
+                    "geometry_geojson": shifted_left,
+                },
+                {
+                    "plot_id": p_right["id"],
+                    "owner_id": p_right["owner_id"],
+                    "plot_label": p_right["plot_label"],
+                    "geometry_geojson": shifted_right,
+                },
+            ],
+        },
+    )
+    assert prev.status_code == 200, prev.text
+    pj = prev.json()
+    assert len(pj["owner_impacts"]) == 2
+    assert len(pj["impact_summary"]) >= 2
+
+    imp_left = next(i for i in pj["owner_impacts"] if i["owner_id"] == p_left["owner_id"])
+    imp_right = next(i for i in pj["owner_impacts"] if i["owner_id"] == p_right["owner_id"])
+
+    assert abs(imp_left["area_delta_sqm"] - 270.0) < 0.5
+    assert abs(imp_left["frontage_delta_m"] - 5.0) < 0.2
+    assert abs(imp_left["estimated_value_delta"] - 540000.0) < 500.0
+    assert imp_left["preference_score_delta"] > 0.5
+    assert imp_left["affected_preferences"][0]["impact_status"] == "improved"
+
+    assert abs(imp_right["area_delta_sqm"] + 270.0) < 0.5
+    assert imp_right["preference_score_delta"] < -0.5
+    assert imp_right["affected_preferences"][0]["impact_status"] == "worsened"

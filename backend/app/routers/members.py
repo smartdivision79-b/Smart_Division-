@@ -9,7 +9,12 @@ from app.db.session import get_session
 from app.models.enums import InvitationStatus, ProjectRole
 from app.models.project import ProjectMember
 from app.models.user import User, utc_now
-from app.schemas.project import ProjectMemberCreate, ProjectMemberRead, ProjectMemberUpdate
+from app.schemas.project import (
+    MemberInvitationRespond,
+    ProjectMemberCreate,
+    ProjectMemberRead,
+    ProjectMemberUpdate,
+)
 from app.services.audit import record_audit_event
 
 router = APIRouter(prefix="/projects/{project_id}/members", tags=["members"])
@@ -262,3 +267,44 @@ def update_member(
         user,
         can_view_email=is_owner or target.user_id == current_user.id,
     )
+
+
+@router.post("/respond", response_model=ProjectMemberRead)
+def respond_to_invitation(
+    project_id: str,
+    payload: MemberInvitationRespond,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> ProjectMemberRead:
+    """Allow an invited participant/owner to accept or decline a pending project invite."""
+    _, member = require_project_access(session, project_id, current_user, allow_invited=True)
+    if member.invitation_status != InvitationStatus.INVITED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You do not have a pending invitation for this project.",
+        )
+
+    before = {"invitation_status": member.invitation_status.value}
+    member.invitation_status = (
+        InvitationStatus.ACTIVE if payload.decision == "accept" else InvitationStatus.DECLINED
+    )
+    member.updated_at = utc_now()
+    session.add(member)
+
+    record_audit_event(
+        session,
+        project_id=project_id,
+        actor_id=current_user.id,
+        event_type=(
+            "member.invitation_accepted"
+            if payload.decision == "accept"
+            else "member.invitation_declined"
+        ),
+        object_type="project_member",
+        object_id=member.id,
+        before=before,
+        after={"invitation_status": member.invitation_status.value},
+    )
+    session.commit()
+    session.refresh(member)
+    return _to_member_read(member, current_user, can_view_email=True)

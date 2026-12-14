@@ -6,6 +6,7 @@ import type {
   LayoutConstraint,
   ProjectRole,
 } from "../../types/api";
+import { isTechnicalEditorRole } from "../../utils/units";
 
 interface ConstraintsTabProps {
   token: string;
@@ -22,8 +23,7 @@ export function ConstraintsTab({
   constraints,
   onRefresh,
 }: ConstraintsTabProps) {
-  const canEdit =
-    currentUserRole === "project_owner" || currentUserRole === "professional_editor";
+  const canEdit = isTechnicalEditorRole(currentUserRole);
 
   const [type, setType] = useState("shared_road_reserve");
   const [paramValue, setParamValue] = useState('{"area_sqm": 600, "width_m": 6}');

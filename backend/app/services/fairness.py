@@ -3,9 +3,51 @@
 from dataclasses import dataclass
 from typing import Any
 
-from app.models.enums import LayoutStatus, PreferenceType, ValidationCheckStatus
+from shapely.geometry import shape
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
+
+from app.models.enums import LayoutStatus, ValidationCheckStatus
 from app.models.layout import Layout, LayoutValidation, Plot, Road, SharedArea
 from app.models.owner import Owner, OwnerPreference
+from app.models.parcel import ParcelGeometryVersion, ParcelRegistration
+from app.services.preference_matching import (
+    _build_parcel_feature_unions,
+    _score_owner_against_candidate,
+    _zone_tags_for_point,
+)
+
+LEGAL_FAIRNESS_DISCLAIMER = (
+    "A mathematical fairness score is a quantitative comparison aid—not proof of legal "
+    "fairness, equitable partition under property law, or a certified land appraisal."
+)
+
+SCORING_METHODOLOGY_STEPS = [
+    (
+        "Each criterion is measured from verified or provisional parcel/plot geometries in "
+        "metric CRS and normalized to 0–100."
+    ),
+    (
+        "Area deviation penalizes percentage difference between actual plot area and owner "
+        "policy target."
+    ),
+    (
+        "Access & frontage scores direct road contact and boundary frontage length "
+        "(landlocked plots score 0)."
+    ),
+    (
+        "Shape usability uses Polsby-Popper compactness and deducts 25 points for narrow "
+        "(< 6.0 m) necks."
+    ),
+    (
+        "Preference matching weights Step 3–8 spatial/site preferences by priority level "
+        "(must_have 3×, important 2×, nice_to_have 1×) and rank order."
+    ),
+    (
+        "Hard constraints and surveyor/regulatory checks are always reported separately "
+        "and can never be averaged away by soft scores."
+    ),
+]
 
 
 @dataclass
@@ -32,74 +74,101 @@ class FairnessWeights:
         return {k: v / total for k, v in raw.items()}
 
 
-def _evaluate_soft_preferences(
+def _evaluate_preferences_for_fairness(
+    *,
     plot: Plot,
     prefs: list[OwnerPreference],
-) -> tuple[float, list[str], list[str]]:
-    """Evaluate an owner's soft preferences against actual plot geometry."""
-    soft_prefs = [p for p in prefs if not p.is_hard_constraint]
-    if not soft_prefs:
-        return 100.0, ["No soft preferences specified for this owner."], []
-
-    total_w = 0.0
-    earned_w = 0.0
-    matched: list[str] = []
-    unverified: list[str] = []
+    zone_tags: list[str],
+    road_distance_m: float,
+    water_distance_m: float | None,
+    parcel_reg: ParcelRegistration | None,
+    parcel_verified: bool,
+) -> tuple[float, float, list[str], list[str], list[dict[str, Any]]]:
+    """Evaluate soft preferences for Criterion 4 plus full per-preference breakdown."""
     is_corner = bool(plot.score_summary.get("is_corner", False))
+    soft_prefs = [p for p in prefs if not p.is_hard_constraint]
 
-    for pref in soft_prefs:
-        w = max(0.1, float(pref.weight))
-        ptype = pref.preference_type
-        pval = pref.value_json
+    if soft_prefs:
+        soft_fit, _, _, soft_reasons, soft_uncs = _score_owner_against_candidate(
+            prefs=soft_prefs,
+            target_label=plot.plot_label,
+            area_sqm=plot.actual_area,
+            frontage_m=plot.frontage_m,
+            min_width_m=plot.min_width_m,
+            compactness=plot.compactness,
+            has_road_access=plot.has_road_access,
+            is_corner=is_corner,
+            zone_tags=zone_tags,
+            road_distance_m=road_distance_m,
+            water_distance_m=water_distance_m,
+            parcel_reg=parcel_reg,
+            parcel_verified=parcel_verified,
+        )
+    else:
+        soft_fit = 100.0
+        soft_reasons = ["No soft preferences specified for this owner."]
+        soft_uncs = []
 
-        if ptype == PreferenceType.ROAD_ACCESS:
-            total_w += w
-            if plot.has_road_access:
-                earned_w += w
-                matched.append(f"Road access satisfied ({plot.frontage_m:.1f} m)")
-            else:
-                matched.append("Road access NOT satisfied (landlocked)")
-        elif ptype == PreferenceType.FRONTAGE_MIN_M:
-            req_m = float(pval.get("min_m", 0))
-            total_w += w
-            if plot.frontage_m >= req_m:
-                earned_w += w
-                matched.append(f"Frontage {plot.frontage_m:.1f} m >= {req_m:.1f} m")
-            else:
-                ratio = max(0.0, plot.frontage_m / max(req_m, 0.1))
-                earned_w += w * ratio
-                matched.append(f"Frontage {plot.frontage_m:.1f} m < desired {req_m:.1f} m")
-        elif ptype == PreferenceType.CORNER_PLOT:
-            want_corner = bool(pval.get("preferred", True))
-            total_w += w
-            if is_corner == want_corner:
-                earned_w += w
-                matched.append("Corner plot preference matched")
-            else:
-                matched.append("Corner plot preference not matched")
-        elif ptype == PreferenceType.TARGET_AREA_SQM:
-            req_a = float(pval.get("area_sqm", 0))
-            total_w += w
-            if req_a > 0:
-                err_pct = abs(plot.actual_area - req_a) / req_a
-                earned_w += w * max(0.0, 1.0 - err_pct * 5.0)
-                matched.append(f"Area {plot.actual_area:.1f} m² vs target {req_a:.1f} m²")
-        elif ptype == PreferenceType.PREFERRED_SHAPE:
-            total_w += w
-            shape_score = min(1.0, plot.compactness / 0.72)
-            earned_w += w * shape_score
-            matched.append(f"Shape compactness {plot.compactness:.2f}")
+    if prefs:
+        all_fit, _, _, _, _ = _score_owner_against_candidate(
+            prefs=prefs,
+            target_label=plot.plot_label,
+            area_sqm=plot.actual_area,
+            frontage_m=plot.frontage_m,
+            min_width_m=plot.min_width_m,
+            compactness=plot.compactness,
+            has_road_access=plot.has_road_access,
+            is_corner=is_corner,
+            zone_tags=zone_tags,
+            road_distance_m=road_distance_m,
+            water_distance_m=water_distance_m,
+            parcel_reg=parcel_reg,
+            parcel_verified=parcel_verified,
+        )
+    else:
+        all_fit = 100.0
+
+    # Individual breakdown per recorded preference so owners see how well the layout fits each one
+    breakdown: list[dict[str, Any]] = []
+    for pref in sorted(prefs, key=lambda p: (p.priority_rank, str(p.created_at))):
+        one_fit, _, _, one_reasons, one_uncs = _score_owner_against_candidate(
+            prefs=[pref],
+            target_label=plot.plot_label,
+            area_sqm=plot.actual_area,
+            frontage_m=plot.frontage_m,
+            min_width_m=plot.min_width_m,
+            compactness=plot.compactness,
+            has_road_access=plot.has_road_access,
+            is_corner=is_corner,
+            zone_tags=zone_tags,
+            road_distance_m=road_distance_m,
+            water_distance_m=water_distance_m,
+            parcel_reg=parcel_reg,
+            parcel_verified=parcel_verified,
+        )
+        # Distinguish qualitative review items cleanly from scored geometry checks
+        if any("requires" in u.lower() or "scored conservatively" in u.lower() for u in one_uncs):
+            item_status = "needs_review"
+        elif one_fit >= 80.0:
+            item_status = "satisfied"
+        elif one_fit >= 45.0:
+            item_status = "partial"
         else:
-            # privacy / sunlight / amenity / adjacency / garden / notes cannot be fully verified
-            # without richer spatial context or explicit comparison; mark honestly!
-            unverified.append(
-                f"{ptype.value} requires visual/contextual review "
-                "(not auto-scored from 2D polygon alone)"
-            )
+            item_status = "missed"
+        breakdown.append(
+            {
+                "preference_type": pref.preference_type.value,
+                "priority": pref.priority.value,
+                "priority_rank": pref.priority_rank,
+                "is_hard_constraint": pref.is_hard_constraint,
+                "fit_score": round(one_fit, 1),
+                "status": item_status,
+                "detail": one_reasons[0] if one_reasons else (one_uncs[0] if one_uncs else ""),
+                "rationale": pref.rationale,
+            }
+        )
 
-    if total_w <= 0:
-        return 100.0, matched, unverified
-    return (earned_w / total_w) * 100.0, matched, unverified
+    return soft_fit, all_fit, soft_reasons, soft_uncs, breakdown
 
 
 def compute_layout_fairness_scorecard(
@@ -113,8 +182,16 @@ def compute_layout_fairness_scorecard(
     prefs_by_owner: dict[str, list[OwnerPreference]],
     projected_crs: str,
     weights: FairnessWeights | None = None,
+    parcel_ver: ParcelGeometryVersion | None = None,
+    parcel_reg: ParcelRegistration | None = None,
+    parcel_verified: bool = True,
+    plot_geoms_by_id: dict[str, BaseGeometry] | None = None,
+    valuation_rate_per_sqm: float | None = None,
+    valuation_source: str = "",
+    valuation_date: str | None = None,
+    currency: str = "INR",
 ) -> dict[str, Any]:
-    """Compute transparent multi-criterion fairness scorecard without hiding trade-offs."""
+    """Compute transparent multi-criterion fairness scorecard with optional sourced valuation."""
     w_norm = (weights or FairnessWeights()).normalized()
     total_roads_area = sum(r.area for r in roads)
     total_shared_area = sum(s.area for s in shared_areas)
@@ -122,6 +199,40 @@ def compute_layout_fairness_scorecard(
     total_plots_area = sum(p.actual_area for p in plots)
     gross_area = total_plots_area + total_deducted_area
     shared_burden_pct = (total_deducted_area / gross_area * 100.0) if gross_area > 0 else 0.0
+
+    water_union, ex_road_union, parcel_bounds = _build_parcel_feature_unions(parcel_ver)
+    road_geoms = [shape(r.geometry_geojson["geometry"]) for r in roads if r.geometry_geojson]
+    if ex_road_union is not None:
+        road_geoms.append(ex_road_union)
+    roads_union = unary_union(road_geoms) if road_geoms else None
+
+    # Resolve valuation ONLY when a reliable source-backed rate exists (never fabricate rates)
+    active_rate: float | None = None
+    active_val_source = ""
+    active_val_date: str | None = None
+    if (
+        valuation_rate_per_sqm is not None
+        and valuation_rate_per_sqm > 0
+        and valuation_source.strip()
+    ):
+        active_rate = float(valuation_rate_per_sqm)
+        active_val_source = valuation_source.strip()
+        active_val_date = (valuation_date or "").strip() or None
+    elif (
+        parcel_reg is not None
+        and parcel_reg.estimated_rate_per_sqm is not None
+        and parcel_reg.estimated_rate_per_sqm > 0
+        and parcel_reg.valuation_source.strip()
+    ):
+        active_rate = float(parcel_reg.estimated_rate_per_sqm)
+        active_val_source = parcel_reg.valuation_source.strip()
+        active_val_date = parcel_reg.valuation_date
+
+    total_estimated_value = (
+        round(sum(p.actual_area * active_rate for p in plots), 2)
+        if active_rate is not None
+        else None
+    )
 
     hard_failures = [
         {
@@ -170,8 +281,43 @@ def compute_layout_fairness_scorecard(
         width_penalty = 25.0 if narrow_neck else 0.0
         shape_score = max(0.0, comp_score - width_penalty)
 
-        # 4. Soft preference match
-        pref_score, pref_notes, pref_unverified = _evaluate_soft_preferences(plot, prefs)
+        pgeom = (plot_geoms_by_id or {}).get(plot.id)
+        if pgeom is not None:
+            centroid = pgeom.centroid
+            zone_tags = _zone_tags_for_point(centroid.x, centroid.y, parcel_bounds)
+            road_distance_m = (
+                0.0
+                if plot.has_road_access or roads_union is None
+                else round(float(pgeom.distance(roads_union)), 2)
+            )
+            water_distance_m = (
+                round(float(pgeom.distance(water_union)), 2) if water_union is not None else None
+            )
+        else:
+            zone_tags = ["central"]
+            road_distance_m = 0.0 if plot.has_road_access else 15.0
+            water_distance_m = None
+
+        # 4. Step 3-8 Preference match
+        pref_score, all_pref_pct, pref_notes, pref_unverified, pref_breakdown = (
+            _evaluate_preferences_for_fairness(
+                plot=plot,
+                prefs=prefs,
+                zone_tags=zone_tags,
+                road_distance_m=road_distance_m,
+                water_distance_m=water_distance_m,
+                parcel_reg=parcel_reg,
+                parcel_verified=parcel_verified,
+            )
+        )
+
+        # Optional provisional valuation (only when sourced rate exists)
+        est_value = round(plot.actual_area * active_rate, 2) if active_rate is not None else None
+        val_share_pct = (
+            round((est_value / total_estimated_value) * 100.0, 2)
+            if (est_value is not None and total_estimated_value and total_estimated_value > 0)
+            else None
+        )
 
         # 5. Shared-area burden
         owner_share_ratio = (plot.actual_area / total_plots_area) if total_plots_area > 0 else 0.0
@@ -274,7 +420,14 @@ def compute_layout_fairness_scorecard(
                 "has_road_access": plot.has_road_access,
                 "is_corner": bool(plot.score_summary.get("is_corner", False)),
                 "weighted_soft_score": round(weighted_soft_index, 2),
+                "overall_preference_match_pct": round(all_pref_pct, 2),
                 "constraint_status": constraint_status_str,
+                "zone_tags": zone_tags,
+                "water_distance_m": water_distance_m,
+                "estimated_value": est_value,
+                "value_share_pct": val_share_pct,
+                "valuation_currency": currency if active_rate is not None else None,
+                "preference_details": pref_breakdown,
                 "criteria": criteria,
             }
         )
@@ -290,6 +443,17 @@ def compute_layout_fairness_scorecard(
     mean_frontage = _avg("frontage_m")
     mean_compactness = _avg("compactness")
     mean_soft = _avg("weighted_soft_score")
+    mean_pref_match = _avg("overall_preference_match_pct")
+    est_vals = [
+        float(c["estimated_value"]) for c in per_owner_cards if c["estimated_value"] is not None
+    ]
+    min_est_val = min(est_vals) if est_vals else None
+    max_est_val = max(est_vals) if est_vals else None
+    val_spread_pct = (
+        round(((max_est_val - min_est_val) / max_est_val) * 100.0, 2)
+        if (min_est_val is not None and max_est_val is not None and max_est_val > 0)
+        else None
+    )
     max_area_dev_pct = (
         max(
             (
@@ -311,6 +475,13 @@ def compute_layout_fairness_scorecard(
         f"Shared roads and exclusions occupy {total_deducted_area:.1f} m² "
         f"({shared_burden_pct:.1f}% of gross parcel).",
     ]
+    if active_rate is not None:
+        trade_off_notes.append(
+            f"Provisional value estimate ({currency} {active_rate:,.2f}/m² via "
+            f"{active_val_source}): total {currency} {total_estimated_value:,.2f}; "
+            f"plot spread {val_spread_pct:.1f}%. Uniform unit rates do not account for "
+            "frontage, corner premium, or soil differences."
+        )
     if hard_failures:
         trade_off_notes.insert(
             0,
@@ -329,15 +500,38 @@ def compute_layout_fairness_scorecard(
         "review_flags": review_flags,
         "project_summary": {
             "weighted_soft_score_mean": round(mean_soft, 2),
+            "overall_preference_match_mean": round(mean_pref_match, 2),
             "max_area_deviation_pct": round(max_area_dev_pct, 3),
             "mean_frontage_m": round(mean_frontage, 2),
             "mean_compactness": round(mean_compactness, 3),
             "shared_area_burden_pct": round(shared_burden_pct, 2),
             "all_plots_accessible": all(c["has_road_access"] for c in per_owner_cards),
+            "valuation_status": (
+                "provisional_rate_applied"
+                if active_rate is not None
+                else "unavailable_no_reliable_rate"
+            ),
+            "valuation_is_provisional": True,
+            "valuation_rate_per_sqm": round(active_rate, 2) if active_rate is not None else None,
+            "valuation_currency": currency if active_rate is not None else None,
+            "valuation_source": active_val_source or None,
+            "valuation_date": active_val_date,
+            "total_estimated_value": total_estimated_value,
+            "min_estimated_value": min_est_val,
+            "max_estimated_value": max_est_val,
+            "estimated_value_spread_pct": val_spread_pct,
             "estimated_value_status": (
-                "Not estimated — no comparable market dataset supplied (never fabricated)"
+                f"Provisional ({currency} {active_rate:,.2f}/m² via {active_val_source})"
+                " — not a certified appraisal"
+                if active_rate is not None
+                else (
+                    "Not estimated — no reliable market/circle rate dataset supplied "
+                    "(never fabricated)"
+                )
             ),
         },
+        "scoring_methodology": SCORING_METHODOLOGY_STEPS,
+        "legal_fairness_disclaimer": LEGAL_FAIRNESS_DISCLAIMER,
         "trade_off_explanations": trade_off_notes,
         "owners": per_owner_cards,
     }
@@ -352,6 +546,12 @@ def build_layout_comparison_summary(scorecards: list[dict[str, Any]]) -> list[st
     best_frontage = max(scorecards, key=lambda s: s["project_summary"]["mean_frontage_m"])
     best_shape = max(scorecards, key=lambda s: s["project_summary"]["mean_compactness"])
     lowest_burden = min(scorecards, key=lambda s: s["project_summary"]["shared_area_burden_pct"])
+    best_pref = max(
+        scorecards,
+        key=lambda s: s["project_summary"].get(
+            "overall_preference_match_mean", s["project_summary"]["weighted_soft_score_mean"]
+        ),
+    )
 
     explanations.append(
         f"Highest average road frontage: '{best_frontage['layout_name']}' "
@@ -365,6 +565,28 @@ def build_layout_comparison_summary(scorecards: list[dict[str, Any]]) -> list[st
         f"Lowest shared-road/exclusion area ratio: '{lowest_burden['layout_name']}' "
         f"({lowest_burden['project_summary']['shared_area_burden_pct']:.1f}% of gross parcel)."
     )
+
+    best_pref_avg = best_pref["project_summary"].get(
+        "overall_preference_match_mean",
+        best_pref["project_summary"]["weighted_soft_score_mean"],
+    )
+    explanations.append(
+        f"Highest overall owner preference fulfillment: '{best_pref['layout_name']}' "
+        f"({best_pref_avg:.1f}% avg)."
+    )
+    if any(
+        s["project_summary"].get("valuation_status") == "provisional_rate_applied"
+        for s in scorecards
+    ):
+        val_best = max(
+            scorecards,
+            key=lambda s: s["project_summary"].get("min_estimated_value") or 0.0,
+        )
+        val_src = val_best["project_summary"].get("valuation_source")
+        explanations.append(
+            f"Provisional valuation baseline applied ({val_src}): compare area & value "
+            "shares as guidance only, not certified market appraisals."
+        )
 
     invalid_names = [s["layout_name"] for s in scorecards if s["hard_constraint_status"] == "fail"]
     if invalid_names:

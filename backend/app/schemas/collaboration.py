@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.models.enums import VoteStatus
+from app.models.enums import ChangeRequestStatus, VoteStatus
 
 
 class FairnessCriterionRead(BaseModel):
@@ -32,7 +32,14 @@ class OwnerFairnessCardRead(BaseModel):
     has_road_access: bool
     is_corner: bool
     weighted_soft_score: float
+    overall_preference_match_pct: float = 100.0
     constraint_status: str
+    zone_tags: list[str] = Field(default_factory=list)
+    water_distance_m: float | None = None
+    estimated_value: float | None = None
+    value_share_pct: float | None = None
+    valuation_currency: str | None = None
+    preference_details: list[dict[str, Any]] = Field(default_factory=list)
     criteria: list[FairnessCriterionRead]
 
 
@@ -46,6 +53,8 @@ class LayoutScorecardRead(BaseModel):
     hard_failures: list[dict[str, Any]]
     review_flags: list[dict[str, Any]]
     project_summary: dict[str, Any]
+    scoring_methodology: list[str] = Field(default_factory=list)
+    legal_fairness_disclaimer: str = ""
     trade_off_explanations: list[str]
     owners: list[OwnerFairnessCardRead]
 
@@ -166,3 +175,53 @@ class RevisionRead(BaseModel):
     created_by: str
     created_by_name: str
     created_at: datetime
+
+
+class ChangeRequestCreate(BaseModel):
+    layout_id: str | None = None
+    plot_id: str | None = None
+    category: str = Field(default="boundary_adjustment", max_length=64)
+    title: str = Field(min_length=2, max_length=160)
+    description: str = Field(min_length=3, max_length=2000)
+
+    @field_validator("title", "description")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Text field cannot be blank.")
+        return cleaned
+
+
+class ChangeRequestRespond(BaseModel):
+    status: ChangeRequestStatus
+    response_note: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("response_note")
+    @classmethod
+    def strip_response(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A response explanation is required.")
+        return cleaned
+
+
+class ChangeRequestRead(BaseModel):
+    id: str
+    project_id: str
+    layout_id: str | None
+    layout_name: str | None
+    plot_id: str | None
+    layout_version: int | None
+    requester_id: str
+    requester_display_name: str
+    category: str
+    title: str
+    description: str
+    status: ChangeRequestStatus
+    response_note: str
+    responded_by: str | None
+    responded_by_display_name: str | None
+    responded_at: datetime | None
+    created_at: datetime
+    updated_at: datetime

@@ -20,6 +20,7 @@ import {
   convertAreaFromSqmAllUnits,
   formatAreaFromSqm,
   formatLengthFromMeters,
+  isTechnicalEditorRole,
   PARCEL_SOURCE_LABELS,
   SITE_FEATURE_LABELS,
 } from "../../utils/units";
@@ -45,8 +46,7 @@ export function ParcelsTab({
   parcels,
   onRefresh,
 }: ParcelsTabProps) {
-  const canEdit =
-    currentUserRole === "project_owner" || currentUserRole === "professional_editor";
+  const canEdit = isTechnicalEditorRole(currentUserRole);
   const isTe = language === "te";
 
   const [selectedParcelId, setSelectedParcelId] = useState<string | null>(
@@ -454,9 +454,31 @@ export function ParcelsTab({
                       </>
                     )}
 
-                    {/* Registered Location & Agricultural Details */}
+                    {/* Registered Location, Source Provenance & Verification Details */}
+                    <div className="mt-3 grid gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-700 sm:grid-cols-3">
+                      <div>
+                        <span className="text-slate-500">Source Authority:</span>{" "}
+                        {detail.parcel.source_authority ||
+                          reg?.verification_source ||
+                          PARCEL_SOURCE_LABELS[detail.parcel.source_status]}
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Survey / Record Date:</span>{" "}
+                        {detail.parcel.survey_date ||
+                          reg?.verification_date ||
+                          "Not recorded (provisional)"}
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Stated Accuracy:</span>{" "}
+                        {detail.parcel.stated_accuracy ||
+                          (detail.parcel.is_verified_geometry
+                            ? "Surveyed CRS coordinates"
+                            : "Provisional draft — verify with surveyor")}
+                      </div>
+                    </div>
+
                     {reg && (
-                      <div className="mt-3 grid gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-700 sm:grid-cols-3">
+                      <div className="mt-2 grid gap-2 border-t border-slate-100 pt-2 text-xs text-slate-700 sm:grid-cols-3">
                         <div>
                           <span className="text-slate-500">Location:</span>{" "}
                           {[reg.village || reg.city, reg.mandal_taluk, reg.district, reg.state]

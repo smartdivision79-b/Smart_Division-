@@ -46,6 +46,7 @@ class AreaUnit(StrEnum):
 class ProjectRole(StrEnum):
     PROJECT_OWNER = "project_owner"
     PARTICIPANT = "participant"
+    SURVEYOR = "surveyor"
     PROFESSIONAL_EDITOR = "professional_editor"
     REVIEWER = "reviewer"
     READ_ONLY_VIEWER = "read_only_viewer"
@@ -72,10 +73,14 @@ class AllocationMode(StrEnum):
 
 class PreferenceType(StrEnum):
     TARGET_AREA_SQM = "target_area_sqm"
+    PREFERRED_LOCATION = "preferred_location"
     ROAD_ACCESS = "road_access"
     FRONTAGE_MIN_M = "frontage_min_m"
     CORNER_PLOT = "corner_plot"
     PREFERRED_SHAPE = "preferred_shape"
+    WATER_ACCESS = "water_access"
+    AGRICULTURAL_USE = "agricultural_use"
+    DISTANCE_FROM_ROAD_M = "distance_from_road_m"
     PRIVACY = "privacy"
     SUNLIGHT_ORIENTATION = "sunlight_orientation"
     AMENITY_PROXIMITY = "amenity_proximity"
@@ -88,6 +93,11 @@ class PreferencePriority(StrEnum):
     MUST_HAVE = "must_have"
     IMPORTANT = "important"
     NICE_TO_HAVE = "nice_to_have"
+
+
+class OwnershipVerificationStatus(StrEnum):
+    UNVERIFIED = "unverified"
+    RECORDS_CHECKED = "records_checked"
 
 
 class PreferenceSource(StrEnum):
@@ -150,6 +160,13 @@ class VoteStatus(StrEnum):
     SUPERSEDED = "superseded"
     WITHDRAWN = "withdrawn"
     STALE = "stale"
+
+
+class ChangeRequestStatus(StrEnum):
+    OPEN = "open"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    RESOLVED = "resolved"
 
 
 class AiIntent(StrEnum):

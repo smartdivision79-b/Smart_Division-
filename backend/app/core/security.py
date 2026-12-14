@@ -21,6 +21,22 @@ from app.models.user import User
 PBKDF2_ALGORITHM = "sha256"
 PBKDF2_ITERATIONS = 600_000
 
+TECHNICAL_EDITOR_ROLES: set[ProjectRole] = {
+    ProjectRole.PROJECT_OWNER,
+    ProjectRole.SURVEYOR,
+    ProjectRole.PROFESSIONAL_EDITOR,
+}
+PARTICIPANT_WRITE_ROLES: set[ProjectRole] = {
+    ProjectRole.PROJECT_OWNER,
+    ProjectRole.SURVEYOR,
+    ProjectRole.PROFESSIONAL_EDITOR,
+    ProjectRole.PARTICIPANT,
+}
+COLLABORATOR_COMMENT_ROLES: set[ProjectRole] = {
+    *PARTICIPANT_WRITE_ROLES,
+    ProjectRole.REVIEWER,
+}
+
 bearer_scheme = HTTPBearer(auto_error=False)
 
 

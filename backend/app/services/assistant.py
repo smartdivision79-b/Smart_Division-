@@ -22,7 +22,7 @@ from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
 from app.core.config import settings
-from app.core.security import require_project_access
+from app.core.security import TECHNICAL_EDITOR_ROLES, require_project_access
 from app.models.ai import AiAction, AiConversation, AiMessage
 from app.models.enums import (
     AiActionStatus,
@@ -50,6 +50,7 @@ from app.routers.owners import apply_owner_preferences_version
 from app.schemas.owner import PreferenceItemInput
 from app.services.audit import record_audit_event
 from app.services.fairness import FairnessWeights, build_layout_comparison_summary
+from app.services.preference_matching import build_preference_matching_report
 
 
 def _load_sanitized_project_context(
@@ -156,13 +157,16 @@ def _load_sanitized_project_context(
             "display_name": o.display_name,
             "user_id": o.user_id,
             "ownership_share": o.ownership_share,
+            "ownership_verification_status": o.ownership_verification_status.value,
             "preferred_plot_area_sqm": o.preferred_plot_area_sqm,
             "preferences": [
                 {
                     "preference_type": p.preference_type.value,
                     "value_json": p.value_json,
                     "priority": p.priority.value,
+                    "priority_rank": p.priority_rank,
                     "is_hard_constraint": p.is_hard_constraint,
+                    "rationale": p.rationale,
                 }
                 for p in prefs_by_owner.get(o.id, [])
             ],
@@ -171,6 +175,16 @@ def _load_sanitized_project_context(
     ]
 
     self_owner = next((o for o in owners if o.user_id == current_user.id), None)
+    matching_report = (
+        build_preference_matching_report(
+            session,
+            project,
+            layout_id=selected_layout.id if selected_layout else None,
+            use_ai=False,
+        )
+        if owners
+        else None
+    )
 
     return {
         "project": project,
@@ -180,6 +194,7 @@ def _load_sanitized_project_context(
         "owners": owners,
         "sanitized_owners": sanitized_owners,
         "self_owner": self_owner,
+        "matching_report": matching_report,
         "constraints": constraints,
         "layouts": layouts,
         "selected_layout": selected_layout,
@@ -949,7 +964,7 @@ def _build_sanitized_llm_context(ctx: dict[str, Any]) -> dict[str, Any]:
             {
                 "type": c.type,
                 "severity": c.severity.value,
-                "params": c.params_json,
+                "params": c.parameters_json,
             }
             for c in ctx["constraints"]
         ],
@@ -962,6 +977,19 @@ def _build_sanitized_llm_context(ctx: dict[str, Any]) -> dict[str, Any]:
             "total_approver_count": len(tally.approvers),
             "unanimous_layout_id": tally.unanimous_layout_id,
         },
+        "preference_matching": (
+            {
+                "mode": ctx["matching_report"].mode,
+                "solver_name": ctx["matching_report"].solver_name,
+                "layout_rankings": [
+                    r.model_dump() for r in ctx["matching_report"].layout_rankings[:3]
+                ],
+                "trade_offs": [t.model_dump() for t in ctx["matching_report"].trade_offs[:4]],
+                "uncertainty_flags": ctx["matching_report"].uncertainty_flags,
+            }
+            if ctx.get("matching_report") is not None
+            else None
+        ),
     }
 
 
@@ -1241,11 +1269,11 @@ def confirm_or_reject_ai_action(
     message: str
 
     if action.action_type == "request_layout_regeneration":
-        if member.role not in {ProjectRole.PROJECT_OWNER, ProjectRole.PROFESSIONAL_EDITOR}:
+        if member.role not in TECHNICAL_EDITOR_ROLES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(
-                    "Only project_owner or professional_editor can confirm "
+                    "Only project_owner, surveyor, or professional_editor can confirm "
                     "layout generation actions."
                 ),
             )
