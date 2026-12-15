@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { fetchCurrentUser, updateUserProfile } from "./api/client";
 import { AuthView } from "./components/AuthView";
-import { DashboardView } from "./components/DashboardView";
 import { LanguageSelector } from "./components/LanguageSelector";
-import { ProjectWorkspaceView } from "./components/ProjectWorkspaceView";
 import { UserProfileModal } from "./components/UserProfileModal";
 import { I18nProvider, useI18n } from "./i18n/I18nContext";
 import {
@@ -14,6 +12,14 @@ import {
 import type { TokenResponse, UnitSystem, User } from "./types/api";
 
 const TOKEN_STORAGE_KEY = "smart_division_token";
+const DashboardView = lazy(() =>
+  import("./components/DashboardView").then((module) => ({ default: module.DashboardView })),
+);
+const ProjectWorkspaceView = lazy(() =>
+  import("./components/ProjectWorkspaceView").then((module) => ({
+    default: module.ProjectWorkspaceView,
+  })),
+);
 
 export function App() {
   const [token, setToken] = useState<string | null>(() =>
@@ -228,21 +234,31 @@ function AppShell({
           </div>
         ) : !token || !user ? (
           <AuthView onAuthenticated={onAuthenticated} />
-        ) : selectedProjectId ? (
-          <ProjectWorkspaceView
-            token={token}
-            projectId={selectedProjectId}
-            currentUserId={user.id}
-            unitSystem={unitSystem}
-            language={language}
-            onBack={() => setSelectedProjectId(null)}
-          />
         ) : (
-          <DashboardView
-            token={token}
-            unitSystem={unitSystem}
-            onOpenProject={(id) => setSelectedProjectId(id)}
-          />
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-sm text-slate-600" role="status">
+                {t("nav.loadingWorkspace")}
+              </div>
+            }
+          >
+            {selectedProjectId ? (
+              <ProjectWorkspaceView
+                token={token}
+                projectId={selectedProjectId}
+                currentUserId={user.id}
+                unitSystem={unitSystem}
+                language={language}
+                onBack={() => setSelectedProjectId(null)}
+              />
+            ) : (
+              <DashboardView
+                token={token}
+                unitSystem={unitSystem}
+                onOpenProject={(id) => setSelectedProjectId(id)}
+              />
+            )}
+          </Suspense>
         )}
       </main>
 
