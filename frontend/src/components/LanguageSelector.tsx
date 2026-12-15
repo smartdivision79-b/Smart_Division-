@@ -83,7 +83,7 @@ export function LanguageSelector({
       {open && (
         <div
           dir="ltr"
-          className="absolute right-0 z-50 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+          className="absolute start-0 sm:start-auto sm:end-0 z-50 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
         >
           <div className="mb-2">
             <input
